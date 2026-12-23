@@ -1,0 +1,56 @@
+# Repository Guidelines
+
+## 中文说明
+
+以下英文章节是完整贡献规范，这里提供快速摘要：
+
+- 本仓库是嘉立创 EDA 专业版的 Agent Skill。`SKILL.md` 是执行入口，详细规则应按任务需要从 `references/` 加载；`scripts/invoke_save.py` 用于在运行中的 JLCEDA 会话执行脚本并保存原始输出。
+- 仓库没有构建系统或自动化测试。提交前至少执行 `python -m py_compile scripts/invoke_save.py` 和 `git diff --check`。
+- 保持 `README.md` 双语，核心技能与参考文档以中文为主；命令、API、参数名和标识符应保持原样。修改阈值或流程后，同步核对 `SKILL.md` 与对应参考文档。
+- 禁止直接写入 `.eprj2` 的 SQLite 数据库；所有工程修改必须通过 EDA API。使用 `HALF_OFFLINE`，写前备份，调用 `save()` 后核验磁盘状态。
+- 提交信息使用简洁的祈使句，例如 `Add bilingual README`。PR 需说明目的、影响文件、验证结果；涉及 EDA 流程时补充版本、证据和未验证步骤。
+
+## Project Structure & Module Organization
+
+- `SKILL.md` is the agent-facing entry point, defining the workflow, hard gates, and reference routing.
+- `references/` contains task-specific guidance for workflows, schematics, hardware, PCB design, API pitfalls, and release checks. Load only relevant files.
+- `scripts/invoke_save.py` wraps `lceda-pro invoke` and saves its raw output.
+- There is no application source tree or automated test suite.
+
+## Build, Test, and Development Commands
+
+There is no build system or package manager. Run checks from the repository root:
+
+- `python -m py_compile scripts/invoke_save.py` validates Python syntax.
+- `git diff --check` detects whitespace errors.
+- `python scripts/invoke_save.py <session> <code_file> <out_file> [args_json] [timeout_ms]` runs a script in a live JLCEDA session.
+- Set `LCEDA_PRO` to override the helper's default executable path.
+
+## Coding Style & Naming Conventions
+
+- Use clear Markdown headings, short paragraphs, tables, and valid relative links.
+- Preserve document language: `README.md` is bilingual; `SKILL.md` and `references/` are primarily Chinese. Keep identifiers verbatim.
+- Keep Python standard-library-only, using four spaces, `snake_case` functions, and uppercase constants. No formatter or linter is configured.
+- Avoid duplicating detailed rules in `SKILL.md`; update the relevant reference and its routing entry.
+
+## Testing Guidelines
+
+No test framework or coverage threshold is configured. Cross-check modified thresholds, API signatures, and commands against related references, and confirm referenced files exist. Verify EDA procedures against the documented `V4.1.128` and `HALF_OFFLINE` baseline, or label unverified steps explicitly.
+
+## Commit & Pull Request Guidelines
+
+History uses concise, imperative, sentence-case subjects such as `Add bilingual README`. Keep commits focused and avoid type prefixes.
+
+Pull requests should explain the purpose, list affected files, link related issues, and summarize validation. Include EDA-version details and screenshots or exported evidence for workflow changes; identify untested steps.
+
+## Security & Configuration Tips
+
+- Never write `.eprj2` SQLite databases directly; modify projects through the EDA API.
+- Use `HALF_OFFLINE`, back up `.eprj2` before writes, call `save()`, and verify disk state.
+- Do not commit local `.eprj2` files, backups, manufacturing exports, or credentials.
+- Avoid calls that activate documents or block the editor while the user is editing.
+
+## Agent-Specific Instructions
+
+Begin with `SKILL.md` and read only required references. Preserve safety gates and verifiable reporting. When adding a reference, update the routing table; do not weaken a rule without version-specific evidence.
+
