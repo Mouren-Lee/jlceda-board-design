@@ -5,7 +5,7 @@
 以下英文章节是完整贡献规范，这里提供快速摘要：
 
 - 本仓库是嘉立创 EDA 专业版的 Agent Skill。`SKILL.md` 是执行入口，详细规则应按任务需要从 `references/` 加载；`scripts/invoke_save.py` 用于在运行中的 JLCEDA 会话执行脚本并保存原始输出。
-- 仓库没有构建系统或自动化测试。提交前至少执行 `python -m py_compile scripts/invoke_save.py` 和 `git diff --check`。
+- 仓库没有构建系统或自动化测试。提交前至少执行 `python -m py_compile scripts/invoke_save.py scripts/check_sch_graph.py scripts/check_pcb_geom.py scripts/check_gerber_g36.py` 和 `git diff --check`。
 - 保持 `README.md` 双语，核心技能与参考文档以中文为主；命令、API、参数名和标识符应保持原样。修改阈值或流程后，同步核对 `SKILL.md` 与对应参考文档。
 - 禁止直接写入 `.eprj2` 的 SQLite 数据库；所有工程修改必须通过 EDA API。使用 `HALF_OFFLINE`，写前备份，调用 `save()` 后核验磁盘状态。
 - 提交信息使用简洁的祈使句，例如 `Add bilingual README`。PR 需说明目的、影响文件、验证结果；涉及 EDA 流程时补充版本、证据和未验证步骤。
@@ -14,14 +14,14 @@
 
 - `SKILL.md` is the agent-facing entry point, defining the workflow, hard gates, and reference routing.
 - `references/` contains task-specific guidance for workflows, schematics, hardware, PCB design, API pitfalls, and release checks. Load only relevant files.
-- `scripts/invoke_save.py` wraps `lceda-pro invoke` and saves its raw output.
+- `scripts/` contains stdlib-only helpers: `invoke_save.py` (CLI wrapper), `check_sch_graph.py` (schematic 6-invariant checker), `check_pcb_geom.py` (PCB 5-invariant checker), and `check_gerber_g36.py` (Gerber G36 dead-copper analyzer).
 - There is no application source tree or automated test suite.
 
 ## Build, Test, and Development Commands
 
 There is no build system or package manager. Run checks from the repository root:
 
-- `python -m py_compile scripts/invoke_save.py` validates Python syntax.
+- `python -m py_compile scripts/invoke_save.py scripts/check_sch_graph.py scripts/check_pcb_geom.py scripts/check_gerber_g36.py` validates Python syntax.
 - `git diff --check` detects whitespace errors.
 - `python scripts/invoke_save.py <session> <code_file> <out_file> [args_json] [timeout_ms]` runs a script in a live JLCEDA session.
 - Set `LCEDA_PRO` to override the helper's default executable path.

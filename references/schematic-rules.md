@@ -160,13 +160,14 @@ await eda.sch_PrimitiveComponent.createNetFlag("Ground", "GND", nf.x, nf.y, 0, f
 ```python
 # 离线硬断言 4/5/6 核心检测代码片段（并入离线规划脚本）：
 from collections import Counter
+q = lambda x, y: (round(x, 2), round(y, 2))  # 量化到 0.01 单位，避免 .5 半格或浮点回读误报
 deg = Counter()
 for s in WIRES:
-    deg[(s['x1'], s['y1'])] += 1
-    deg[(s['x2'], s['y2'])] += 1
-valid_terminals = ({(p['x'], p['y']) for p in PINS.values() if not p['nc']}
-                   | {(f['x'], f['y']) for f in FLAGS}
-                   | {(l['x'], l['y']) for l in LABELS})
+    deg[q(s['x1'], s['y1'])] += 1
+    deg[q(s['x2'], s['y2'])] += 1
+valid_terminals = ({q(p['x'], p['y']) for p in PINS.values() if not p['nc']}
+                   | {q(f['x'], f['y']) for f in FLAGS}
+                   | {q(l['x'], l['y']) for l in LABELS})
 for pt, d in deg.items():
     if d == 1 and pt not in valid_terminals:
         errors.append(f"DANGLING-WIRE-STUB at {pt}")

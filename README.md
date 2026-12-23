@@ -119,16 +119,20 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 ```text
 .
 ├── SKILL.md
+├── docs/
+│   └── JLCEDA_Pro_PCB_Skill_Master_Reference.md  # 人工归档总成（不纳入 Agent 默认路由）
 ├── references/
 │   ├── workflow-sop.md
 │   ├── schematic-rules.md
 │   ├── hardware-rules.md
 │   ├── pcb-rules.md
 │   ├── api-pitfalls.md
-│   ├── release-checklist.md
-│   └── JLCEDA_Pro_PCB_Skill_Master_Reference.md
+│   └── release-checklist.md
 └── scripts/
-    └── invoke_save.py
+    ├── invoke_save.py
+    ├── check_sch_graph.py
+    ├── check_pcb_geom.py
+    └── check_gerber_g36.py
 ```
 
-`SKILL.md` contains the entry workflow and reference routing. The files under `references/` provide detailed rules, checklists, and the full knowledge-base reference.
+`SKILL.md` contains the entry workflow and reference routing. The files under `references/` provide detailed rules, checklists, and API guardrails.

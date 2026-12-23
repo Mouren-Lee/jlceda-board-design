@@ -1,1 +1,5 @@
 .codegraph/
+__pycache__/
+*.pyc
+backup/
+tmp/

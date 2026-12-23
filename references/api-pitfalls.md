@@ -37,11 +37,11 @@
 
 | # | 错误/危险写法 | 后果 | 正确写法 |
 | :-: | :--- | :--- | :--- |
-| 21 | `pcb_Document.importChanges(pcbUuid)` 或空白 PCB 未建 4 层/板框就布线 | 默认 `force=false` 静默不更新；新建 PCB 默认仅 2 层且无板框；用 `Line.create` 画板框层(`11`)报错 | 先 `pcb_Layer.setTheNumberOfCopperLayers(4)` 设 4 层正片；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**注意板内坐标 Y 全为负值 `[-H, 0]`**）；再 `importChanges(pcbUuid, true)` |
+| 21 | `pcb_Document.importChanges(pcbUuid)` 或空白 PCB 未设叠层/板框就布线 | 默认 `force=false` 静默不更新；新建 PCB 默认仅 2 层且无板框；用 `Line.create` 画板框层(`11`)报错 | 按冻结层数 `pcb_Layer.setTheNumberOfCopperLayers(targetLayers)`（`2` 或 `4` 层正片）；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**注意板内坐标 Y 全为负值 `[-H, 0]`**）；再 `importChanges(pcbUuid, true)` |
 | 21b | `pcb_Layer.getAllLayers().filter(l => l.type === 'SIGNAL')` 直接当启用铜层数 | 返回结果包含未启用的停用内层（`layerStatus === 0`），误判层数 | 必须同时过滤 `l.type === 'SIGNAL' && l.layerStatus === 1` |
 | 22 | `bool(pad.hole)` 判通孔 / 读 `pad.component` / 直接信 `pad.pad[1]` 当通孔宽度 | SOT-89 顶层贴片大焊盘带残留 `hole` 误判双面障碍；`pad.component` 为 `undefined`；**圆形通孔 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是枚举码），当成 `1.7 mil` 窄缝会被布线直接横穿短路！** | 通孔唯一判据 `pad.layer === 12`；父器件用 `String(pad.primitiveId).startsWith(comp.primitiveId)`；**通孔尺寸必加修正：`if (w0 < 10 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63)`**；贴片 `rot % 180 ≈ 90` 时宽高对调 |
 | 23 | `pcb_MathPolygon.createPolygon` 传点对数组或末尾 `'Z'` | 返回 `undefined` | 一维命令数组 `[x0,y0,'L',x1,y1,...,x0,y0]`（首尾重合不加 `'Z'`）或 `['R',x,y,w,h,rot,r]` |
-| 24 | `overwriteCurrentRuleConfiguration(multiCfg)` 传外层对象 | 四层规则未生效；重启后还会退回双层板 | 传内层 `.config`：`overwriteCurrentRuleConfiguration(multiCfg.config)`，每次会话 DRC 前重设 |
+| 24 | `overwriteCurrentRuleConfiguration(targetCfg)` 传外层对象或规则缺失时静默跳过/回退 `cfgs[0]` | 目标层规则未生效或误用错误规则；重启后还会退回双层板 | 按 `targetLayers`（2/4）匹配规则，未匹配直接 `throw Error`；传内层 `.config`：`overwriteCurrentRuleConfiguration(targetCfg.config)`，每次会话 DRC 前重设 |
 | 25 | `for (const r of await pcb_Document.getRatlines())` | `TypeError: ratlines is not iterable` | 传 `{ limit: 500 }`，读 `.items` / `.total` |
 | 26 | `pcb_Document.startAutoRouting` / `autoRouting` | 报 `top and bottom layer must be signal layers` 或 30 分钟仅 55% 且违规 | 禁用自动布线，自写几何受控布线器调 `pcb_PrimitiveLine.create` / `pcb_PrimitiveVia.create` |
 | 27 | 用 `pcb_PrimitivePolyline.create` 画铜层走线 | GUI 泪滴工具不识别（只认 Track 导线） | 铜层走线必须用 `pcb_PrimitiveLine.create` |

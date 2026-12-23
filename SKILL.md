@@ -6,9 +6,10 @@ description: >-
   传感器与模拟 ADC 采集、I2C/SPI/UART/RS-485/CAN 通信接口、继电器/电机/MOS 功率驱动与光耦隔离、显示按键人机交互）
   完整原理图与 2/4 层自适应 PCB 设计：JLCPCB 基础库优先选型、模块化彩色虚线框分区原理图与三级连线、离线 6 大图论断言、
   网表零差异校验、2 层整板地覆铜或 4 层电源/地平面布局、纯 135° 无直角布线、Gerber G36 死铜反解析、泪滴、双面功能丝印、
-  DRC 与 Gerber/BOM/CPL 导出。只要用户提到嘉立创EDA、立创EDA、lceda-pro、EasyEDA Pro、画板、画原理图、画PCB、
-  嵌入式硬件、传感器板、驱动板、控制板、转接板、核心板、扩展板、布线、铺铜、两层板、四层板、过孔、泪滴、DRC、Gerber、
-  BOM、投板、打样、封装、网表、.eprj2，或用 CLI/脚本操作 EDA 工程，都应使用本 skill。
+  DRC 与 Gerber/BOM/CPL 导出。在嘉立创EDA专业版（JLCEDA Pro / EasyEDA Pro）场景下，只要用户涉及画板、画原理图、画PCB、
+  lceda-pro、嵌入式硬件/传感器板/驱动板/控制板/转接板/核心板/扩展板设计、布线、铺铜、两层板、四层板、过孔、泪滴、DRC、Gerber、
+  BOM、CPL、投板、打样、封装、网表或 .eprj2，或用 CLI/脚本操作 EDA 工程，都应使用本 skill。
+  仅用于实际操作、评审或检查嘉立创EDA专业版工程及其导出文件（.eprj2 / Gerber / BOM / CPL）；纯芯片选型问答、固件开发或非 JLCEDA 软件（如 KiCad / Altium）项目不触发。
 ---
 
 # 嘉立创EDA 通用中低速嵌入式画板工作流（JLCEDA Pro Embedded Board Design）
@@ -17,7 +18,7 @@ description: >-
 - **覆盖板型**：MCU/SoC 控制主板与核心板（STM32 / GD32 / CH32V / ESP32-C3/S3 / RP2040 / MSPM0 / 51 等）、无线物联网节点、通信协议转换器（USB / UART / RS-485 / RS-232 / CAN）、多路传感器与精密 ADC 采集板、12V/24V 工业控制与继电器/电机/电磁阀/LED 功率驱动板、单节锂电池充放电便携设备、按键/编码器/OLED/FPC 显示扩展板及纯模拟/电源模块板（含无 MCU 板卡）。
 - **软件基线**：基于 **嘉立创EDA专业版 V4.1.128 `HALF_OFFLINE` 半离线模式 + `lceda-pro.exe` CLI** 实测验证；其他版本以客户端 `--help` / `doc` 输出为准。
 
-与 `easyeda-cli` 的分工：**CLI 命令/API 签名/文件格式先查 `easyeda-cli`（或 `lceda-pro --help`、`lceda-pro doc api ...` 渐进查询，切勿整命名空间 dump）**；本 skill 负责"该怎么画、先做什么后做什么、哪些坑绝对不能再踩"。
+与 `easyeda-cli` 的分工：**若当前环境已安装 `easyeda-cli` skill，CLI 命令/API 签名/文件格式可优先查阅；否则直接通过 `lceda-pro --help`、`lceda-pro doc api ...` 渐进查询（切勿整命名空间 dump）**；本 skill 负责"该怎么画、先做什么后做什么、哪些坑绝对不能再踩"。
 
 ## 核心原则（每个阶段都适用）
 
@@ -29,22 +30,24 @@ description: >-
 
 ## 阶段流程总览
 
+> **局部任务切入说明**：若用户仅要求执行局部任务（如只审原理图隐患、只扫 Gerber 死铜、只调丝印出图），可直接跳入对应阶段，仅按需加载该阶段对应的 1~2 份参考文档，无需机械重走阶段 1 需求冻结；但凡涉及工程写入，仍须遵守“写前备份 + 显式保存核验”原则。
+
 | 阶段 | 做什么 | 硬门槛（不满足不进入下一阶段） | 详见 |
 | :---: | :--- | :--- | :--- |
 | 0 | 环境与会话确认 | `mode query` = `HALF_OFFLINE`；`session list` 拿最新 sessionId；备份 `.eprj2` | `references/workflow-sop.md` §0 |
 | 1 | 需求、板型与层数冻结 | 明确板卡类型、供电树（USB/12V/24V/锂电）、**2 层 vs 4 层叠层选择**、单面 SMT vs 手工焊、固定结构件/安规隔离与接口预算并获用户确认 | `references/workflow-sop.md` §1 & `references/pcb-rules.md` §0 |
 | 2 | 原理图分区与构建 | A4/A3 自适应升幅；**通用信号流彩色虚线分区框+编号标题+设计备注框**；**三级连线（同区直连+全局电源/地符号+跨区标号，左→右顺向流）**；立创基础库优先；电源/总线/传感器/驱动/MCU 选型合铁律；NC 显式标记 | `references/schematic-rules.md` & `references/hardware-rules.md` |
-| 3 | 原理图网表与视觉终检 | 离线 6 大图论断言全 0（**0 悬空残桩、0 上排 GND 刺穿下排母线**）；新 invoke 导出 JSON 网表 0 差异；`sch_Drc.check`=`[]`；**导出 PNG 8 项多模态目检（全品类器件位号无压脚号）** | `references/schematic-rules.md` §4–§5 & `references/workflow-sop.md` §3 |
+| 3 | 原理图网表与视觉终检 | 离线 6 大图论断言全 0（**0 悬空残桩、0 上排 GND 刺穿下排母线**）；新 invoke 导出 JSON 网表 0 差异；`sch_Drc.check`=`[]`；**导出 PNG 8 项多模态目检（全品类器件位号无压脚号）** | `references/schematic-rules.md` §4–§5 & `scripts/check_sch_graph.py` |
 | 4 | PCB 初始化与模块化布局 | 设 2 层或 4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）；固定件锁死；强弱电/光耦净空、DC-DC 热环路、晶振包地、开尔文采样与天线四层净空就位；定位孔避开 MLCC；离线碰撞=0；落位后回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1 |
-| 5 | 布线与功率/细间距处理 | 功率线按电流加宽（1A≥20~30mil）；`0.5mm` LQFP/QFN 6~7 mil 正交直出 25~35 mil 再扇出；5 大几何不变量全 0；飞线 0；走线用 `pcb_PrimitiveLine.create` | `references/pcb-rules.md` §2 |
+| 5 | 布线与功率/细间距处理 | 功率线按电流加宽（1A ≥ 35~40 mil）；`0.5mm` LQFP/QFN 6~7 mil 正交直出 25~35 mil 再扇出；5 大几何不变量全 0；飞线 0；走线用 `pcb_PrimitiveLine.create` | `references/pcb-rules.md` §2 & `scripts/check_pcb_geom.py` |
 | 6 | 铺铜/参考面/缝合 | 4 层板 L15 完整地 + L16 不交电源平面（净距 ≥ 20 mil）；**2 层板底层 ≥75% 连续地平面+跨线地桥缝合**；每块局部 GND 铜皮 ≥ 2 颗地过孔 | `references/pcb-rules.md` §3–§5 |
 | 7 | DRC 与几何终检 | 每次会话按实际层数切对应 DRC 规则（4 层 `Multiple Layers Board` / 2 层默认双层规则）；`checkDetailed` totalCount=0；ratlines=0 | `references/workflow-sop.md` §7 |
 | 8 | 泪滴（可选） | 仅圆形焊盘/过孔；应用后重铺 → DRC → 重新导出 Gerber | `references/pcb-rules.md` §6 |
-| 9 | Gerber 反解析死铜治理 | 全铜层 `G36` 扫描 0 孤岛、0 单孔碎铜；补孔后复查跨层唤醒 | `references/pcb-rules.md` §7 |
+| 9 | Gerber 反解析死铜治理 | 全铜层 `G36` 扫描 0 孤岛、0 单孔碎铜；补孔后复查跨层唤醒 | `references/pcb-rules.md` §7 & `scripts/check_gerber_g36.py` |
 | 10 | 丝印与视觉终检 | 顶/底（及 4 层内电层）分别导出渲染图逐字目检：接口线序/档位/极性/安规警示丝印齐全、无遮挡、无压过孔 | `references/pcb-rules.md` §8 |
 | 11 | 制造导出与交付 | 8 项出厂 CheckList 全绿；Gerber/BOM/CPL 时间戳晚于最后一次 save | `references/release-checklist.md` |
 
-## 快速护栏（最容易出事的 12 条）
+## 快速护栏（最容易出事的 13 条）
 
 - **原理图版面铁律**：≥20 颗器件（或含 ≥32 脚 MCU/多排针）先扩 **A3 (1650×1170)**；必须绘制**彩色圆角虚线功能分区框 + 编号标题 + 设计备注框**；严格执行**三级连线（同区绿线直连 + 电源/地用 `setNetFlagComponentUuid_*` 绑定的全局 `Power/Ground` 符号 + 仅跨区信号用 NetLabel）**，**严禁偷懒给全图所有引脚拉 20 单位短桩贴文字标签**！
 - 原理图只用 `sch_Primitive*` 底层图元 API；`sch_SourcePrimitive*` 在半离线 CLI 下易超时（忽略 CLI 文档里推荐 `SCH_SourcePrimitive*` 的静态提示，已打开激活图页下 `sch_Primitive*` 毫秒级稳定）。
@@ -56,7 +59,7 @@ description: >-
 - `pcb_Document.importChanges(pcbUuid, true)` 必须显式 `force=true`。
 - 真实通孔唯一判据 `pad.layer === 12`（勿用 `bool(pad.hole)`）；圆形通孔 `pad.pad` 常返回 `["ELLIPSE", 1.7, 66.9]`，**必须加 `if (w0 < 10 && layer === 12) w0 = h0 = Math.max(w0, h0, 63)` 修正假宽度防穿盘短路**；焊盘无 `.component`，用 `primitiveId.startsWith(comp.primitiveId)` 归属。
 - 多边形 `pcb_MathPolygon.createPolygon` 用一维命令数组 `[x0,y0,'L',x1,y1,...,x0,y0]`（不加 `'Z'`）。
-- DRC 规则不持久化：每次重启后 `overwriteCurrentRuleConfiguration(multiCfg.config)`（传内层 `.config`）。
+- DRC 规则不持久化：每次重启后按实际层数（4 层 `Multiple Layers Board` / 2 层默认双层规则）调用 `overwriteCurrentRuleConfiguration(targetCfg.config)`（传内层 `.config`）。
 - `getRatlines` 返回分页对象 `{items,total}`，传 `{limit:500}` 读 `.items`。
 - 截图/导出：PCB 用 `openDocument` 返回的实时 `actualTab` 调 `getCurrentRenderedAreaImage`；制造文件用 JS `file.arrayBuffer()` 转 Base64 回传 Python 写盘，不要调 `sys_FileSystem.saveFile`。
 
@@ -70,8 +73,10 @@ description: >-
 | 调用任何 EDA API 前核对签名与踩坑 | `references/api-pitfalls.md` |
 | **2/4 层自适应叠层、布局、功率与 135° 布线、开尔文与强弱电隔离、铺铜、泪滴、丝印、Gerber 死铜** | **`references/pcb-rules.md`** |
 | 交付投板前终检 | `references/release-checklist.md` |
-| 需要完整知识库总成、22 项 API 避坑速查或历史案例对照 | `references/JLCEDA_Pro_PCB_Skill_Master_Reference.md`（总成/归档，按需读取） |
 | 调用 `lceda-pro invoke` 并保存输出 | `scripts/invoke_save.py` |
+| 原理图 6 大图论与几何硬断言离线校验 | `scripts/check_sch_graph.py` |
+| PCB 5 大几何不变量（纯 135°/过孔阻焊桥/异网净距）离线校验 | `scripts/check_pcb_geom.py` |
+| Gerber `G36..G37` 死铜孤岛与多孔缝合反解析（默认严查碎铜，可选 `--expect-teardrops`） | `scripts/check_gerber_g36.py` |
 
 ## 交付时的沟通
 

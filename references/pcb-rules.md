@@ -131,7 +131,13 @@
 - 应用后收尾闭环：
 
 ```js
-await eda.pcb_Drc.overwriteCurrentRuleConfiguration(multiCfg.config);
+const targetLayers = 4; // 按实际板卡填 2 或 4
+const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
+const targetCfg = targetLayers === 4
+  ? cfgs.find(c => /Multiple Layers/i.test(c.name))
+  : cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name));
+if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，请先在客户端确认规则名称`);
+await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config);
 await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
 await eda.pcb_Document.save();
 const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true }); // totalCount === 0
@@ -149,7 +155,7 @@ const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true }); // totalCo
      - 死胡同铜须 → 在对应层包围盒 `pcb_PrimitiveRegion.create(layer, poly, [7], name, 8, false)` 加禁铺区清除；
      - 需保留的局部 GND 铜块 → 在远端自动计算满足安全间距的第 2 颗 `12/24 mil` GND 缝合过孔，实现 `100%` 覆铜块 `≥ 2` 颗过孔双点缝合。
   3. **跨层唤醒**：通孔贯穿全层，给顶层单孔铜块补第 2 颗 GND 过孔时，底层原本因 0 过孔被隐藏的走线夹缝会被"唤醒"灌出新的单孔碎铜。闭环：补孔 → `rebuildAllCopperRegions()` → 重新导出 Gerber 复扫 → 背面碎缝补 `NO_POURS` → 再重铺复扫（两轮迭代）。
-- **泪滴误报**：圆弧泪滴会让 GTL/GBL 的 G36 块暴增（每个过孔/圆通孔一个 300~700 mil² 包络）。焊盘接触判定半径取真实外半径 `max(w,h)/2 + 6 mil`（过孔 `R_via + 2 mil`），把 `< 800 mil²` 且紧贴同网焊盘/过孔的块归类为 `Teardrop Fillet` 单独统计，与真实覆铜块（`> 1000 mil²`）解耦；通孔焊盘外半径约 `31.5 ~ 33.5 mil`。
+- **泪滴误报（默认关闭过滤，按需显式开启）**：圆弧泪滴会让 GTL/GBL 的 G36 块暴增（每个过孔/圆通孔一个 300~700 mil² 包络）。为避免在未加泪滴的板子上掩盖真实的 300~800 mil² 单孔碎铜，`scripts/check_gerber_g36.py` **默认关闭泪滴过滤**；仅在已执行 GUI 泪滴后显式传入 **`--expect-teardrops`** 才开启。开启后按焊盘真实外半径 `max(w,h)/2 + 6 mil`（过孔 `R_via + 2 mil`）判定接触，并要求多边形全部顶点紧贴该同网焊盘/过孔（`≤ r + max(30, 1.25r)`），将紧贴小块归类为 `Teardrop Fillet` 单独统计，防止狭长碎铜舌被误过滤；通孔焊盘外半径约 `31.5 ~ 33.5 mil`。
 
 ## 8. 双面功能丝印与视觉终检
 

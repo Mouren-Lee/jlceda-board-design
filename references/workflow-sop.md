@@ -121,18 +121,20 @@ await eda.pcb_Document.zoomToBoardOutline();   // 在 pcb_Document 上，不是 
 ## 7. DRC 与几何终检（匹配 2 层 / 4 层工艺规则）
 
 ```js
+const targetLayers = 4; // 按实际板卡填 2 或 4
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
 // 4 层板选 Multiple Layers Board (6/6mil, 过孔 12/24mil)；2 层板选 2 Layers / Default 双层规则
 const targetCfg = targetLayers === 4
   ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-  : (cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name)) || cfgs[0]);
-if (targetCfg) await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config); // 传内层 .config
-await eda.pcb_Drc.checkDetailed({ includeGroups: true });               // totalCount === 0
+  : cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name));
+if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，中止 DRC 避免误用默认规则`);
+await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config); // 传内层 .config
+const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });   // drc.totalCount === 0
 const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.total === 0
 ```
 
 - 规则不持久化，每次重启会话跑 DRC 前都要重设。
-- 几何终检用 Python 离线校验：走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距、器件/丝印重叠（见 `pcb-rules.md`）。
+- 几何终检用 Python 离线校验：运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距）；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（若已执行泪滴可追加 `--expect-teardrops`）。
 
 ## 8. 截图与导出
 
