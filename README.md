@@ -1,0 +1,134 @@
+# JLCEDA Board Design Skill
+
+AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering an offline-first workflow, hardware selection rules, EDA API guardrails, and release checks.
+
+[中文说明](#中文说明) | [English](#english)
+
+## 中文说明
+
+### 简介
+
+本仓库是一个面向 AI Agent 的嘉立创 EDA 专业版（JLCEDA Pro / EasyEDA Pro）画板技能。它覆盖从需求冻结、原理图搭建、PCB 布局布线到 DRC、Gerber 反解析和制造文件导出的完整流程，重点解决“怎么画、按什么顺序画、哪些坑不能踩”，而不是替代 CLI/API 文档本身。
+
+适用对象是工作频率和边沿速率处于常规 FR-4 范围的中低速嵌入式硬件（约 DC~50 MHz），包括 MCU/SoC 核心板与底板、无线物联网节点、USB/UART/RS-485/CAN 通信板、传感器与 ADC 采集板、12V/24V 与锂电池电源管理板、继电器/电机/MOS 驱动板，以及按键、编码器、OLED/FPC 显示扩展板。
+
+本技能不面向 DDR 高速内存、千兆以太网、HDMI、PCIe 等 GHz 级 SerDes，也不替代精密射频阻抗匹配网络的专业设计流程。
+
+### 主要能力
+
+- **半离线安全流程**：强制使用 `HALF_OFFLINE` 模式，以本地 `.eprj2` 为唯一事实源；写入前备份，写入后显式保存并核对磁盘状态。
+- **原理图自动化**：A4/A3 自适应图幅、模块化彩色虚线分区、三级连线、立创基础库优先选型、网表零差异校验。
+- **硬件选型规则**：覆盖电源树、防反接/防倒灌、LDO/MLCC 选型、Type-C、通信接口、模拟采集、继电器/MOS 驱动和 MCU 最小系统。
+- **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
+- **可制造性检查**：DRC、飞线、泪滴、Gerber `G36..G37` 死铜反解析、双面功能丝印和多模态截图终检。
+- **API 防护**：记录 JLCEDA Pro `V4.1.128` 半离线 CLI 的接口陷阱、参数约束和保存/复检时序。
+- **交付闭环**：Gerber、BOM、CPL 导出与 8 项投板出厂 CheckList。
+
+### 工作流
+
+1. 确认 `HALF_OFFLINE` 模式、EDA Session 和工程备份。
+2. 冻结板型、供电树、层数、封装工艺和结构约束。
+3. 分区绘制原理图并完成网表、DRC 与视觉检查。
+4. 离线计算布局和布线几何，确认碰撞、间距和角度断言全部通过。
+5. 批量写入 PCB，执行铺铜、缝合、DRC 和 Gerber 反解析。
+6. 导出 Gerber/BOM/CPL，完成投板前检查并报告可核验数字。
+
+### 快速开始
+
+```bash
+git clone https://github.com/Mouren-Lee/jlceda-board-design.git
+```
+
+将克隆后的目录放入你的 Agent 技能目录，或让 Agent 直接读取本仓库的 `SKILL.md`。`SKILL.md` 是入口，`references/` 中的文档应按当前任务按需读取，不要一次性全部加载。
+
+建议环境：
+
+- 嘉立创 EDA 专业版 `V4.1.128`，`HALF_OFFLINE` 半离线模式
+- `lceda-pro.exe` CLI
+- Windows + PowerShell
+- Python 3（用于离线几何计算与校验脚本）
+- 支持 `SKILL.md` 的 AI Agent
+
+其他 JLCEDA Pro 版本请先以客户端 `--help` 和 `doc api` 输出核对实际接口。
+
+### 安全约束
+
+- 不要直接写入 `.eprj2` 的 SQLite 数据库；所有工程修改必须通过 EDA API。
+- 任何写操作前先复制 `.eprj2` 到 `backup/`，写后调用 `save()` 并核对文件时间、大小和未保存状态。
+- 不依赖软件自带“移除死铜”结果；必须解析导出 Gerber 的 `G36..G37` 多边形。
+- DRC 通过后仍需导出顶/底层渲染图检查丝印遮挡和极性标识。
+- 用户正在编辑工程时，不要调用可能切换或阻塞编辑器的导出、激活接口。
+
+## English
+
+### Overview
+
+This repository provides an AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design. It covers the complete workflow from requirement freeze and schematic construction through PCB layout, routing, DRC, Gerber analysis, and manufacturing export. The skill focuses on **how to design, in what order, and which pitfalls to avoid**; it complements rather than replaces the official CLI/API documentation.
+
+It targets general low-to-medium-speed embedded hardware in the DC to approximately 50 MHz range, including MCU/SoC core and carrier boards, wireless IoT nodes, USB/UART/RS-485/CAN interfaces, sensor and ADC boards, 12V/24V and lithium-battery power management, relay/motor/MOS driver boards, and button, encoder, OLED, or FPC display boards.
+
+It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-class SerDes designs, and does not replace a dedicated RF impedance-matching workflow.
+
+### Highlights
+
+- **Offline-first safety workflow**: Requires `HALF_OFFLINE` mode, treats the local `.eprj2` file as the source of truth, backs up before writes, and verifies explicit saves on disk.
+- **Automated schematic workflow**: Adaptive A4/A3 pages, modular dashed partition frames, three-level connectivity, JLCPCB basic-library preference, and zero-difference netlist checks.
+- **Hardware design rules**: Power trees, reverse-current protection, LDO/MLCC selection, Type-C, communication interfaces, analog acquisition, relay/MOS drivers, and MCU minimum systems.
+- **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
+- **Manufacturability checks**: DRC, ratlines, teardrops, Gerber `G36..G37` dead-copper analysis, dual-side functional silkscreen, and multimodal visual inspection.
+- **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.128` half-offline CLI.
+- **Release closure**: Gerber, BOM, and CPL export plus an 8-item pre-production checklist.
+
+### Workflow
+
+1. Verify `HALF_OFFLINE` mode, the EDA session, and the project backup.
+2. Freeze board type, power tree, layer count, assembly process, and mechanical constraints.
+3. Build the schematic by functional partitions and verify netlist, DRC, and visual checks.
+4. Compute placement and routing geometry offline and require all clearance, collision, and angle assertions to pass.
+5. Write the PCB in batches, then run copper pours, stitching, DRC, and Gerber analysis.
+6. Export Gerber/BOM/CPL, complete the release checklist, and report verifiable metrics.
+
+### Quick Start
+
+```bash
+git clone https://github.com/Mouren-Lee/jlceda-board-design.git
+```
+
+Place the cloned directory in your agent's skills directory, or instruct the agent to read `SKILL.md` directly. `SKILL.md` is the entry point; load files under `references/` on demand instead of loading everything at once.
+
+Recommended environment:
+
+- JLCEDA Pro `V4.1.128` in `HALF_OFFLINE` mode
+- `lceda-pro.exe` CLI
+- Windows + PowerShell
+- Python 3 for offline geometry and verification scripts
+- An AI agent that supports `SKILL.md`-based skills
+
+For other JLCEDA Pro versions, verify the actual interface with the client's `--help` and `doc api` output first.
+
+### Safety Rules
+
+- Never write directly to the SQLite database inside `.eprj2`; all project changes must go through the EDA API.
+- Back up `.eprj2` to `backup/` before any write, then call `save()` and verify timestamps, file size, and unsaved state.
+- Do not trust the built-in “remove dead copper” result; parse `G36..G37` polygons from the exported Gerber.
+- Even after DRC passes, export top/bottom rendered images to check silkscreen overlap and polarity markings.
+- While the user is editing a project, avoid export or activation calls that may switch or block the editor.
+
+## Repository Layout / 目录结构
+
+```text
+.
+├── SKILL.md
+├── references/
+│   ├── workflow-sop.md
+│   ├── schematic-rules.md
+│   ├── hardware-rules.md
+│   ├── pcb-rules.md
+│   ├── api-pitfalls.md
+│   ├── release-checklist.md
+│   └── JLCEDA_Pro_PCB_Skill_Master_Reference.md
+└── scripts/
+    └── invoke_save.py
+```
+
+`SKILL.md` contains the entry workflow and reference routing. The files under `references/` provide detailed rules, checklists, and the full knowledge-base reference.
