@@ -25,6 +25,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 - **API 防护**：记录 JLCEDA Pro `V4.1.128` 半离线 CLI 的接口陷阱、参数约束和保存/复检时序。
 - **工程结构审计**：只读检查 `.eprj2` 的 SQLite 完整性、分支、板/原理图/PCB 文档引用与历史记录，并定位最新 `.epro2` 备份。
 - **`.eprj2` 几何导出与布局评分**：通过 JLCEDA API 只读导出 PCB 快照，运行几何断言和本地启发式布局评分。
+- **官方 Skill 伴生架构**：可叠加 `easyeda-cli` 和 `easyeda-format`，同时保留无官方 Skill 时的本地回退路径；提供默认干跑、显式 `--yes` 才执行的安装脚本。
 - **交付闭环**：Gerber、BOM、CPL 导出与 8 项投板出厂 CheckList。
 
 ### 工作流
@@ -85,6 +86,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 - **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.128` half-offline CLI.
 - **Project structure audit**: Read-only inspection of `.eprj2` SQLite integrity, branches, board/schematic/PCB document references, history metadata, and the latest `.epro2` backup.
 - **`.eprj2` geometry export and layout scoring**: Reads PCB geometry from `.eprj2` through the JLCEDA API and produces a snapshot for geometry assertions and heuristic layout scoring.
+- **Companion-skill architecture**: Can compose with `easyeda-cli` and `easyeda-format`, with local fallbacks and an opt-in installer that is dry-run by default.
 - **Release closure**: Gerber, BOM, and CPL export plus an 8-item pre-production checklist.
 
 ### Workflow
@@ -128,7 +130,8 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 .
 ├── SKILL.md
 ├── docs/
-│   └── JLCEDA_Pro_PCB_Skill_Master_Reference.md  # 人工归档总成（不纳入 Agent 默认路由）
+│   ├── JLCEDA_Pro_PCB_Skill_Master_Reference.md  # 人工归档总成（不纳入 Agent 默认路由）
+│   └── companion-skills.md                       # 官方 Skill 接入与回退设计
 ├── references/
 │   ├── workflow-sop.md
 │   ├── schematic-rules.md
@@ -139,6 +142,7 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 └── scripts/
     ├── invoke_save.py
     ├── check_eprj2.py
+    ├── install_companions.py
     ├── export_pcb_snapshot.py
     ├── score_pcb_layout.py
     ├── check_sch_graph.py

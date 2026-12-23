@@ -51,6 +51,14 @@ description: >-
 
 > **从 `.eprj2` 读取 PCB 几何**：用 `scripts/export_pcb_snapshot.py` 通过 JLCEDA API 只读导出快照，再运行 `check_pcb_geom.py` 和 `score_pcb_layout.py`；默认使用独立 headless 会话，避免切换用户正在编辑的页面。该路径不直接解析 `.eprj2` 内不透明的 `history_data`。
 
+## 伴生 Skill 接入原则
+
+- **本 Skill 是领域层**：负责硬件工作流、规则、门禁和交付证据；官方 Skill 是可选的底层工具。
+- **CLI 优先**：优先使用 `easyeda-cli-skill` 进行客户端检测、会话管理和导出；不可用时回退到 `lceda-pro` 命令。
+- **格式预检**：生成 `.eprj3` / `.esch2` / `.epcb2` 时，优先使用 `easyeda-format-skill` 或 `lceda-pro format validate` 做格式校验。
+- **API/扩展按需**：`easyeda-api-skill` 用于持续调试或扩展开发；`extension-dev-skill` 仅用于插件开发。
+- **可降级**：官方 Skill 不存在时，本 Skill 的规则、脚本和人工审查仍可独立运行；不复制官方 Skill 源码。
+
 ## 快速护栏（最容易出事的 13 条）
 
 - **原理图版面铁律**：≥20 颗器件（或含 ≥32 脚 MCU/多排针）先扩 **A3 (1650×1170)**；必须绘制**彩色圆角虚线功能分区框 + 编号标题 + 设计备注框**；严格执行**三级连线（同区绿线直连 + 电源/地用 `setNetFlagComponentUuid_*` 绑定的全局 `Power/Ground` 符号 + 仅跨区信号用 NetLabel）**，**严禁偷懒给全图所有引脚拉 20 单位短桩贴文字标签**！
@@ -77,6 +85,8 @@ description: >-
 | 调用任何 EDA API 前核对签名与踩坑 | `references/api-pitfalls.md` |
 | **2/4 层自适应叠层、布局、功率与 135° 布线、开尔文与强弱电隔离、铺铜、泪滴、丝印、Gerber 死铜** | **`references/pcb-rules.md`** |
 | 交付投板前终检 | `references/release-checklist.md` |
+| 官方伴生 Skill 的分层职责、回退与版本边界 | `docs/companion-skills.md` |
+| 显式预览或安装推荐官方伴生 Skill（默认 dry-run） | `scripts/install_companions.py` |
 | 调用 `lceda-pro invoke` 并保存输出 | `scripts/invoke_save.py` |
 | 只读审计 `.eprj2` 工程结构、分支、文档引用与 `.epro2` 备份 | `scripts/check_eprj2.py` |
 | 从 `.eprj2` 通过 JLCEDA API 导出 PCB 几何快照 | `scripts/export_pcb_snapshot.py` |
