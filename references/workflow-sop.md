@@ -1,0 +1,162 @@
+# 画板工作流 SOP（命令、脚本模板与保存核验）
+
+适用：嘉立创EDA专业版 `V4.1.128`，`HALF_OFFLINE` 半离线模式，Windows + PowerShell + `lceda-pro.exe` CLI。
+
+## 0. 环境与会话确认
+
+```powershell
+lceda-pro.exe mode query          # 必须返回 HALF_OFFLINE
+lceda-pro.exe session list        # 重启后 sessionId 会变，先取最新
+lceda-pro.exe open --path <绝对路径.eprj2>   # 绑定确切磁盘路径（比欢迎页手动打开更可靠）
+```
+
+- 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
+- 写操作前先复制备份：`copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`。
+- 安装路径不在 PATH 时用绝对路径，例如 `D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe`（可用环境变量 `LCEDA_PRO` 覆盖，见 `scripts/invoke_save.py`）。
+- **从零新建空白 `.eprj2` 工程与板子**（仅在新建项目时执行）：
+  ```js
+  const projectUuid = await eda.dmt_Project.createProject("ProjName", "Proj-Friendly", undefined, undefined, "desc", undefined, "eprj2");
+  await eda.dmt_Project.waitForReady().catch(() => {});
+  const boardName = await eda.dmt_Board.createBoard();
+  await eda.dmt_Project.waitForReady().catch(() => {});
+  ```
+
+## 1. 需求、板型与层数约束冻结
+
+在动手前把以下内容写进方案并请用户确认：
+1. **板卡功能边界与子系统**：供电来源（USB 5V / 工业 12V~24V / 单节锂电池 / 纽扣电池）与整板峰值电流预算、主控选型（或无主控扩展板）、传感器/通信接口（I2C/SPI/UART/RS-485/CAN）、功率负载电流与感性/阻性类型、强弱电隔离要求；
+2. **层数决策（2 层 vs 4 层自适应）**：
+   - **优先推荐 4 层板（`JLC04161H-7628`）**：含 `≥ 48` 脚 `0.5 mm` 细间距 MCU、USB/RS-485/CAN 差分总线、`12V/24V` DC-DC 开关电源与精密 ADC 混合信号、无线射频模组或高密度双面布局（嘉立创 `≤ 100×100 mm` 四层打样性价比极高，完整 `L15 GND` 平面可大幅降低 EMI 与布线难度）；
+   - **可选 2 层板**：简单传感器转接板、按键/灯板、低脚数单芯片小板、直插继电器底板，或用户明确要求双面板批量降本时采用（严格执行 `pcb-rules.md` §3.2 的底层连续地平面与星形宽电源走线规范）；
+3. **机械与工艺约束**：板框尺寸与圆角、单面经济型 SMT（基础库优先）vs 双面手工电烙铁焊、固定不动的结构件（连接器/排针/定位孔/FPC 座上下接方向）、特殊外观（沉金露铜环、开槽隔离）。约束一旦确认，脚本里把固定件硬编码跳过移动。
+
+## 2. 原理图分区架构与构建（必读 `references/schematic-rules.md`）
+
+0. **图幅扩容与模块化分区规划（开工第一步）**：
+   - 凡 `≥ 20` 颗器件、或含 `≥ 32` 脚主控/多排针、或 `≥ 5` 个功能模块，**必须先将图框动态升级为 `A3 (1650 × 1170)`**（代码见 `schematic-rules.md` §1），严禁硬塞在 A4 导致参数文字撞导线！
+   - 按信号流划分为 2~4 行网格对齐的功能区块，用 `sch_PrimitiveRectangle.create(x, topY, w, h, 6, 0, color, null, 1, 1, 0)` 绘制**彩色圆角虚线框**（注意 `topY` 为顶部 Y，框体向下覆盖 `[topY-h, topY]`），配 `sch_PrimitiveText.create` 粗体编号模块标题，并在底部放置独立的 **`使用说明与设计备注 (Notes)` 框**。
+   - **严格执行三级连线分层（严禁全图所有引脚拉 20 单位短桩贴文字飞标！）**：
+     1. **同分区内部电路**：必须用正交导线直接连通（局部无标号网络在一段主导线赋 `netName` 并隐藏其 `Name` 属性文字）；
+     2. **全局电源与地（`GND / +3V3 / +5V / VBUS / VDDA`）**：必须先调 `setNetFlagComponentUuid_Power / Ground` 绑定离线系统库 UUID，再调 `createNetFlag("Power" | "Ground", net, x, y, 0, false)` 放置标准电源横杠和接地符号（**严禁用 `"GND"` / `"+3V3"` 纯文本 NetLabel 代替**）；
+     3. **跨分区信号与排针引出**：仅跨区信号才用 `25~35` 单位水平引线 + 单端对齐 `NetLabel`。
+1. **先查库再建器件**：`eda.lib_Device.search("C55266", undefined, undefined, undefined, 5, 1)` 拿 32 位云端 UUID 和 `libraryUuid`，再 `sch_PrimitiveComponent.create(dev, x, y, undefined, rot, mirror, true, true)`（**第 7/8 参数 `addIntoBom=true, addIntoPcb=true` 必须显式传 `true`**，否则导出网表和转 PCB 会漏器件）。裸调 `search("关键字")` 会全量检索 30s 超时。
+2. **全局电源/地符号绑定与创建**：半离线系统库 `libraryUuid: "0819f05c4eef4c71ace90d822a990e87"` 中持久存在：
+   - `Power`（`+5V` / `+3V3` / `VBUS` / `VDDA` 通用）：`uuid: "c19033e4f560428090e4fc097513e5e3"`；
+   - `Ground`（`GND`）：`uuid: "9a64ac5790a940f7ae40fc736dc6faff"`；
+   - **调用 `createNetFlag` 前必须先执行 `await eda.sch_PrimitiveComponent.setNetFlagComponentUuid_Power(...)` 和 `setNetFlagComponentUuid_Ground(...)`**，否则半离线创建会失败！不要 `initUuid()`（半离线超时）；不要引用用户拖放的临时符号 UUID。
+3. **坐标系与旋转**（Y 轴向上为正，直接使用 `getAll()` 同一坐标系，不要自行取反）：
+   - `rot=90` 逆时针 90°：`(lx,ly)->(-ly,lx)`；`rot=180`：`(-lx,-ly)`；`rot=270` 顺时针 90°：`(ly,-lx)`。
+   - 极性电容等符号引脚顺序可能与无极性阻容相反，摆位后必须按实际坐标核对。
+   - 移动已有器件时保留原 `mirror` 值（批量传 `mirror:false` 会把原本镜像的器件引脚左右反置）。
+4. **连线前硬断言**：所有器件摆位后、画第一根线前，遍历 `getAllPinsByPrimitiveId(id)` 与规划的引脚坐标逐一比对（误差 `< 0.1`），不匹配立即中止。
+5. **导线**：`eda.sch_PrimitiveWire.create([x1, y1, x2, y2], net)`，扁平四元数组；端点满足 `x % 5 == 0 && y % 5 == 0`。同网络 T 型汇合处把长线在交点切成端点严格重合的分段；不同网络十字交叉只要交点不是任何线段端点就不会短接。
+6. **网络标号**：`createNetLabel` 可能返回 `undefined`，创建后用 `getAll()` 按坐标回查 ID。向左延伸用 `rotation:0, alignMode:9`（严禁 `rotation:180`，文字会上下倒置）；向右默认 `alignMode:3`。删除 `sch_PrimitiveAttribute.delete` 恒无效，删父导线即可连带删除 NetLabel。
+7. **保留自定义网络名且不显示冗余文字**：主导线创建时传入 `netName`，再找到该导线 `key === "Name"` 子属性 `modify(attrId, { valueVisible: false })`，防止网表退化为 `$1N...` 匿名网。
+8. **属性挪位**逐个 `modify` + wait，批量并发易丢失。
+9. **NC 引脚**：`sch_PrimitivePin.modify(pinId, { x: pin.x, y: pin.y, noConnected: true })`，必须带回原坐标。
+10. 写完后 `await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 })` + `await eda.sch_Document.save()`，核对磁盘文件。
+
+## 3. 网表校验
+
+`save()` 之后，**在下一次独立 `invoke`** 中执行：
+
+```js
+const file = await eda.sch_ManufactureData.getNetlistFile("netlist", "JLCEDA");
+// 解析 JSON 中每个器件的 pinInfoMap[].net，统计网络数、已连引脚数、NC 引脚列表
+const drc = await eda.sch_Drc.check(false, false, true);   // 期望 []
+const overlaps = await eda.sch_Drc.checkComponentOverlaps(); // 期望 []
+```
+
+- 预期网表（器件/网络/连接引脚/NC 列表）写成基线 JSON 保存，与导出结果逐网络逐引脚比对，要求 **0 差异**。
+- `sch_Netlist.getNetlist()` 已废弃返回空串；`Protel2` 文本网表缓存滞后，不可作准。
+- 大批改完立即在同一 invoke 查 DRC 可能读到旧编译缓存（全图假 `CHECKFLOATPIN`），隔一次 invoke 再查。
+- **原理图整页截图多模态视觉终检（进入 PCB 前的硬门槛）**：导出 `2000~2200 px` 宽原理图 PNG 并由 Agent 亲自目检（详见 `schematic-rules.md` §5），确认彩色虚线分区框与编号标题完整、底部有设计备注框、同区已实线直连、电源/地全部使用标准图形符号、无任何阻容参数文字压导线或图元出框。
+
+## 4. 空白 PCB 初始化（2/4 层自适应）与从原理图同步到 PCB
+
+```js
+// 1) 按冻结的层数 targetLayers (2 或 4) 初始化铜层（保持正片 'SIGNAL'，勿改负片）
+if (targetLayers === 4) {
+  await eda.pcb_Layer.setTheNumberOfCopperLayers(4);
+  await eda.pcb_Layer.modifyLayer(15, { name: "Inner1_GND" });
+  await eda.pcb_Layer.modifyLayer(16, { name: "Inner2_PWR" });
+} else {
+  await eda.pcb_Layer.setTheNumberOfCopperLayers(2);
+}
+// 2) 绘制圆角板框 (layer = 11 必须用 Polyline，板内 Y 坐标范围为 [-H, 0]!)
+const existingOutline = (await eda.pcb_PrimitivePolyline.getAll()).filter(p => p.layer === 11);
+if (existingOutline.length === 0) {
+  const outline = eda.pcb_MathPolygon.createPolygon(["R", 0, 0, widthMil, heightMil, 0, cornerRadiusMil]);
+  await eda.pcb_PrimitivePolyline.create("", 11, outline, 8, false);
+}
+
+// 3) 强制导入原理图变更（第二个参数 force=true 必须显式传！）
+await eda.pcb_Document.importChanges(pcbUuid, true);
+await eda.pcb_Document.save();
+```
+
+- 布局 `modify` 并 `save()` 后，**必须重新调用 `pcb_PrimitivePad.getAll()` 回读真实世界焊盘坐标**供布线器使用（禁止手算背面镜像偏移；注意修正 `ELLIPSE` 通孔 `pad.pad[1] === 1.7` 枚举假宽度，详见 `pcb-rules.md` §1）。
+
+## 5. 批量注入的标准结构
+
+```
+Python 生成脚本：
+  读取 verified_plan.json → 渲染 "const plan = {...};" 到 tmp/apply_xxx.js 顶部
+  再拼接通用注入逻辑 → 用 lceda-pro invoke --session <sid> --code-file tmp/apply_xxx.js --timeout 180000
+```
+
+- 不要用 `--args` 传几十 KB JSON（Windows 命令行长度限制）；不要把复杂 Python 内联在 `python -c "..."`。
+- JS 注入脚本应幂等：先清空同类旧图元（保留板框 `layer===11` 与固定连接器），再按计划批量创建，最后 `rebuildAllCopperRegions()` + `save()`。
+- 每批写入后 `getAll()` 回读校验，分块保存。
+
+## 6. 每次重启后的显示恢复
+
+```js
+await eda.pcb_Layer.setInactiveLayerDisplayMode(0);
+await eda.pcb_Layer.setInactiveLayerTransparency(0);
+await eda.pcb_Layer.selectLayer(1);
+await eda.pcb_Document.zoomToBoardOutline();   // 在 pcb_Document 上，不是 dmt_EditorControl
+```
+
+## 7. DRC 与几何终检（匹配 2 层 / 4 层工艺规则）
+
+```js
+const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
+// 4 层板选 Multiple Layers Board (6/6mil, 过孔 12/24mil)；2 层板选 2 Layers / Default 双层规则
+const targetCfg = targetLayers === 4
+  ? cfgs.find(c => /Multiple Layers/i.test(c.name))
+  : (cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name)) || cfgs[0]);
+if (targetCfg) await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config); // 传内层 .config
+await eda.pcb_Drc.checkDetailed({ includeGroups: true });               // totalCount === 0
+const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.total === 0
+```
+
+- 规则不持久化，每次重启会话跑 DRC 前都要重设。
+- 几何终检用 Python 离线校验：走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距、器件/丝印重叠（见 `pcb-rules.md`）。
+
+## 8. 截图与导出
+
+- **PCB 截图**：
+
+```js
+const actualTab = await eda.dmt_EditorControl.openDocument(pcbUuid);
+const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(actualTab);
+// 转 base64 回传写盘
+```
+
+  分视图：`setLayerVisible/setLayerInvisible` 控制顶层 `[1,3,5,11,12]`、底层 `[2,4,6,11,12]`、内电层 `[16,11,12]`；严禁 `pcb.getPngFile`。
+
+- **原理图截图**：`eda.sch_ManufactureData.getPngFile({ resolution: { width: 2000~2200 } })`，配 `--timeout 120000`；宽 2800 易超时或坏图。先征得用户同意，用户编辑时不要导出。
+- **制造文件导出**：不要 `sys_FileSystem.saveFile`（弹原生保存框阻塞）。在 JS 中对 `getGerberFile / getBomFile / getPickAndPlaceFile` 返回的 `File` 调 `await file.arrayBuffer()` 转 Base64 回传，由 Python 直接写入 `manufacture/`。
+- 嘉立创导出的 `BOM.csv` / `CPL.csv` 是 **UTF-16LE + 制表符 `\t`** 编码；读取需按此解码。PCB 内部坐标单位 mil（`1 unit = 0.0254 mm`），`layer 1/2` 对应 CPL 的 `T/B`。
+
+## 9. 会话与 CLI 常见问题
+
+| 现象 | 原因 | 处理 |
+| :--- | :--- | :--- |
+| `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | 重启后 session 变化或标签页未激活 | 重新 `session list`；操作前 `openDocument(uuid)` + `activateDocument(tab)`，原理图配 `waitForAllDocsConsistent` |
+| 对已打开页面调 `waitForDocumentReady` 卡 30s | 已就绪页不再触发 ready 事件 | 直接 `openDocument` + `activateDocument` |
+| `zoomToBoardOutline is not a function` | 挂错对象 | 用 `eda.pcb_Document.zoomToBoardOutline()`；原理图全图居中用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
+| 半离线保存后重启丢内容 | 只调了 `waitForAllDocsConsistent` 未 `save()`，或 `save()` 未落盘 | 显式 `save()` + `os.stat` 核对磁盘 `.eprj2` |
+| 刚 `save()` 后网表/DRC 异常 | 编译缓存未刷新 | 下一次独立 `invoke` 复检 |
+| `sch_SourcePrimitive*` 挂起超时 | 半离线桥接无响应 | 改用 `sch_Primitive*` |

@@ -1,0 +1,43 @@
+# 投板前终检 CheckList
+
+只有以下 8 项全部绿灯，才能向用户报告"可直接打板"。报告时附上每项实测数字。
+
+- [ ] **1. 落盘无未保存项**：`getSplitScreenTree()` 中所有原理图与 PCB 标签页 `isUnSaved === 0`；磁盘 `.eprj2` 的 `st_mtime`/`st_size` 在最后一次 `save()` 后已更新；已做阶段备份。
+- [ ] **2. 原理图分区版面、三级连线与 PCB 网表 100% 一致**：原理图已按功能划分为彩色虚线圆角框 + 编号标题 + 设计备注框（≥20 器件已扩 A3，输入接口左置顺向流），同区电路实线直连、电源/地全部采用带竖直引线的标准 `Power/Ground` 图形符号（**0 悬空残桩线、0 上排 GND 刺穿下排电源母线、阻容及 `SW/JP/Y` 全品类位号无压线/压脚号**，已通过 PNG 8 项视觉自检）；原理图与 PCB 导出的 `JLCEDA` JSON 网表逐网络、逐引脚比对 **0 差异**；有意悬空引脚全部标 NC；`sch_Drc.check` = `[]`；无器件重叠。
+- [ ] **3. 对应层数 DRC 0 违规 & 0 飞线**：按板卡实际层数（4 层切 `JLCPCB Capability(Multiple Layers Board)`，2 层切双层板规则）调用 `overwriteCurrentRuleConfiguration(cfg.config)`，确认 `pcb_Drc.checkDetailed` 的 `totalCount === 0`、`getRatlines({limit:500}).total === 0`。
+- [ ] **4. 走线 5 大几何不变量全 0 与功率载流达标**：0 非 45° 歪线、0 直角（85°~95°）、0 锐角酸角（< 85°）、0 非 135° 拐角、0 贴盘过孔（全部过孔距 SMD 焊盘边缘 ≥ 8.0 mil 且内部过孔盖油）；电源/电机/继电器功率走线宽度满足峰值载流（1A 外层 ≥ 20~30 mil）；强弱电/光耦隔离带净空达标。
+- [ ] **5. 通用嵌入式硬件选型深度复核**：① 电容降额（5V 轨 ≥10µF 用 ≥0805/25V，12V/24V 输入配电解/固态阻尼与正确 `Vrwm` TVS，AMS1117 输出 ESR 匹配）；② 电源安全（12V/24V 防反接 P-MOS 含 `G-S` 稳压管、对外供电防倒灌限流、锂电路径管理、PTC 与下游预算自洽）；③ 总线与模拟（I2C 2.2~4.7k 上拉、SPI 多从机 CS 上拉、CAN/485 电平与 120Ω 终端、5V 信号未直入非 FT 模拟 ADC 脚且高阻分压并采样电容）；④ 功率驱动（继电器/电磁阀/蜂鸣器必并反向续流二极管、3.3V 驱动用逻辑电平 MOS 且 `G-S` 下拉）；⑤ 主控（晶振 `2*(CL-C_stray)` 与低阻跨导达标、`BOOT0` 串 10kΩ / ESP32 Strapping 无冲突、`LSE` 未直连长排针、`3.3V` 轨 LED 未误用 3.1V 翠绿灯配 1kΩ）。
+- [ ] **6. Gerber `G36` 多边形 0 孤岛 & 多孔缝合**：解析 `Gerber.zip` 全部启用铜层文件确认 0 悬空死铜，紧耦合差分走廊与天线区无表层杂铜，每块保留的局部 GND 铺铜 ≥ 2 颗地过孔缝合；4 层板内电层分割不重叠且带 GND 平衡铜，2 层板底层 GND 连续度达标且跨线处有地桥过孔。
+- [ ] **7. 制造包齐全且时间戳最新**：`Gerber.zip`（含所有启用铜层 `GTL / [G1 / G2] / GBL`、阻焊 `GTS/GBS`、丝印 `GTO/GBO`、锡膏 `GTP/GBP`、边框 `GKO` 及钻孔 `.DRL`）、`BOM.csv/.xlsx`（优先立创基础库 Basic Part）、`CPL.csv` 全部非空，生成时间晚于最后一次 `save()`。
+- [ ] **8. 顶/底/内电层截图视觉终检通过**：肉眼确认接口功能丝印齐全且无遮挡、无位号重叠、无丝印压过孔或侵入露铜环、极性元件（钽电容 `+` / 二极管 / 芯片 1 脚）标识清晰。
+
+## 常用核验命令模板
+
+```js
+// 1) 未保存状态
+const tree = await eda.dmt_EditorControl.getSplitScreenTree();
+// 检查所有页面 isUnSaved === 0
+
+// 3) 四层 DRC + 飞线
+const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
+const multi = cfgs.find(c => /Multiple Layers/i.test(c.name));
+await eda.pcb_Drc.overwriteCurrentRuleConfiguration(multi.config);
+const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
+const rat = await eda.pcb_Document.getRatlines({ limit: 500 });
+// drc.totalCount === 0, rat.total === 0
+```
+
+```js
+// 2) 网表（须在 save() 后的下一次独立 invoke 中执行）
+const f = await eda.sch_ManufactureData.getNetlistFile("netlist", "JLCEDA");
+// 解析 JSON 与基线逐网络逐引脚比对
+const schDrc = await eda.sch_Drc.check(false, false, true); // []
+```
+
+## 交付报告应包含的数字
+
+- 原理图：器件数 / 网络数 / 连接引脚数 / NC 数 / 原理图 DRC 数
+- PCB：层数、板框尺寸、DRC 违规数、飞线数、走线段数、过孔数、过孔规格
+- 几何：直角/锐角/非 135° 数、过孔离 SMD 最小距离、Gerber 孤岛数、GND 铜皮缝合覆盖率
+- 文件：备份路径、`manufacture/` 下各文件路径与时间戳
+- 未验证项如实写明"未验证"，不用"应该没问题"代替实测。
