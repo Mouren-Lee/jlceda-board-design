@@ -8,11 +8,13 @@
 lceda-pro.exe mode query          # 必须返回 HALF_OFFLINE
 lceda-pro.exe session list        # 重启后 sessionId 会变，先取最新
 lceda-pro.exe open --path <绝对路径.eprj2>   # 绑定确切磁盘路径（比欢迎页手动打开更可靠）
+python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分支、文档结构与最新 .epro2 备份
 ```
 
 - 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
 - 写操作前先复制备份：`copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`。
 - 安装路径不在 PATH 时用绝对路径，例如 `D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe`（可用环境变量 `LCEDA_PRO` 覆盖，见 `scripts/invoke_save.py`）。
+- `.eprj2` 是 SQLite 工程库，`check_eprj2.py` 只校验完整性和文档结构；设计数据位于 `history_data` 的不透明载荷中，完整 PCB 几何检查请用 `.epro2` 备份或受支持的导出文件。
 - **从零新建空白 `.eprj2` 工程与板子**（仅在新建项目时执行）：
   ```js
   const projectUuid = await eda.dmt_Project.createProject("ProjName", "Proj-Friendly", undefined, undefined, "desc", undefined, "eprj2");
@@ -97,6 +99,24 @@ await eda.pcb_Document.save();
 
 - 布局 `modify` 并 `save()` 后，**必须重新调用 `pcb_PrimitivePad.getAll()` 回读真实世界焊盘坐标**供布线器使用（禁止手算背面镜像偏移；注意修正 `ELLIPSE` 通孔 `pad.pad[1] === 1.7` 枚举假宽度，详见 `pcb-rules.md` §1）。
 
+### 4.1 多方案布局、同条件试布与选版（可选，借鉴 CuMind）
+
+> 本节借鉴 CuMind 的“多候选布局 → 同条件试布 → 统一评估 → 用户选版”思路，不引入其代码、模型权重或运行依赖。仅在整板布局、整板重构或存在明显布局取舍时启用；局部修线、单器件移动可直接按当前布局继续。
+
+1. **固定优先级**：电气正确性 > 电路性能 > 布局合理性 > 布线效率 > 整齐度。低优先级收益不能抵消高优先级缺陷；任何候选都不得突破本 skill 的安全间距、载流、参考面和隔离规则。
+2. **建立基线**：先备份 `.eprj2`，记录文件指纹、PCB 名称/ID、器件、引脚网络、板框、层叠、规则、禁布区和固定件；固定件的位置、角度、面别、锁定状态以及受保护走线/铜形保持不变。
+3. **生成候选**：从同一基线复制 2~4 份独立副本（整板重构默认 4 份，小型板可减为 2~3 份并说明原因）。候选至少体现以下差异：
+   - A 关键链路优先：按接口、收发器和主控引脚方向缩短端到端连接；
+   - B 通道优先：调整功能块相对位置或朝向，减少交叉、预留扇出和跨区通道；
+   - C 电源与回流优先：围绕电源入口、转换器和主要负载组织供电、回流与散热；
+   - D 空间与装配优先：优化正反面分配、模块分组、出线方向、可焊性和可达性。
+   仅挪阻容、换布线顺序或随机打散不算新布局；无法形成有效候选时列出阻挡条件和可放宽项，不擅自解锁。
+4. **逐块摆位与试布**：先摆关键器件，再摆外围；去耦电容按“电源脚 → 电容 → 地”的完整路径检查。每个模块收尾时，在副本中试走内部网络和跨模块出入口，检查裸焊盘、过孔和邻网；清掉试线后再调整。
+5. **同条件整板试布**：各候选使用同一套规则、离线规划器、资源预算和补布机会；记录每轮结果，保留最佳真实副本及各轮平均表现，禁止拼接不同轮次的最优指标。试布线只存在于临时副本，不能写入正式工程。
+6. **统一评估**：先看硬门槛和实际铜形，再看候选差异。可选的只读评分器（如本机已安装 CuMind）只能作为辅助证据，不能替代 `scripts/check_pcb_geom.py`、EDA 原生 DRC、飞线检查和分层图目检；缺失证据标为未知，不用估值填表。
+7. **交用户选版**：提供候选差异、最佳/平均接通率、未连分支、关键链路、过孔、主要风险和推荐方案；推荐不等于确认。用户选定 A/B/C/D 或组合/修改意见后，若组合或改摆位需重新试布并再次确认。
+8. **选版后再正式布线**：记录选中方案和文件指纹，使用选中布局的干净副本开始；若正式工程被并行修改，停止并重新确认。
+
 ## 5. 批量注入的标准结构
 
 ```
@@ -135,6 +155,22 @@ const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.t
 
 - 规则不持久化，每次重启会话跑 DRC 前都要重设。
 - 几何终检用 Python 离线校验：运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距）；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（若已执行泪滴可追加 `--expect-teardrops`）。
+
+### 7.1 从 `.eprj2` 导出 PCB 快照与布局评分
+
+- `.eprj2` 的 `history_data` 不是可直接读取的设计 JSON；完整 PCB 几何通过 JLCEDA API 只读导出，禁止直接写 SQLite 或改文件后缀。
+- 用户未在编辑关键页面时可复用现有会话；若用户正在编辑，省略 `--session` 使用独立 headless 会话，避免切换用户页面：
+
+```powershell
+python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --session <sessionId> --output tmp/pcb_snapshot.json
+python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --output tmp/pcb_snapshot.json
+python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5
+python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
+```
+
+- 省略 `--session` 时脚本尝试以 headless 方式打开 `.eprj2` 并自动关闭；若当前客户端未启动或文档未就绪，先打开 JLCEDA Pro 重试，或改用 `--visible`。
+- 多 PCB 工程用 `--board <名称或UUID>` 指定目标；快照只写入 `tmp/`，不写回 `.eprj2`。
+- `score_pcb_layout.py` 是启发式参考分，会纳入 `check_pcb_geom.py` 的几何错误；它不是 CuMind V11 模型分，不能替代原生 DRC、飞线和人工分层图检查。
 
 ## 8. 截图与导出
 

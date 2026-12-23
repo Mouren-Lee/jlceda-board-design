@@ -38,14 +38,18 @@ description: >-
 | 1 | 需求、板型与层数冻结 | 明确板卡类型、供电树（USB/12V/24V/锂电）、**2 层 vs 4 层叠层选择**、单面 SMT vs 手工焊、固定结构件/安规隔离与接口预算并获用户确认 | `references/workflow-sop.md` §1 & `references/pcb-rules.md` §0 |
 | 2 | 原理图分区与构建 | A4/A3 自适应升幅；**通用信号流彩色虚线分区框+编号标题+设计备注框**；**三级连线（同区直连+全局电源/地符号+跨区标号，左→右顺向流）**；立创基础库优先；电源/总线/传感器/驱动/MCU 选型合铁律；NC 显式标记 | `references/schematic-rules.md` & `references/hardware-rules.md` |
 | 3 | 原理图网表与视觉终检 | 离线 6 大图论断言全 0（**0 悬空残桩、0 上排 GND 刺穿下排母线**）；新 invoke 导出 JSON 网表 0 差异；`sch_Drc.check`=`[]`；**导出 PNG 8 项多模态目检（全品类器件位号无压脚号）** | `references/schematic-rules.md` §4–§5 & `scripts/check_sch_graph.py` |
-| 4 | PCB 初始化与模块化布局 | 设 2 层或 4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）；固定件锁死；强弱电/光耦净空、DC-DC 热环路、晶振包地、开尔文采样与天线四层净空就位；定位孔避开 MLCC；离线碰撞=0；落位后回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1 |
+| 4 | PCB 初始化与模块化布局 | 设 2 层或 4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）；固定件锁死；强弱电/光耦净空、DC-DC 热环路、晶振包地、开尔文采样与天线四层净空就位；定位孔避开 MLCC；离线碰撞=0；落位后回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1 & `references/workflow-sop.md` §4.1 |
 | 5 | 布线与功率/细间距处理 | 功率线按电流加宽（1A ≥ 35~40 mil）；`0.5mm` LQFP/QFN 6~7 mil 正交直出 25~35 mil 再扇出；5 大几何不变量全 0；飞线 0；走线用 `pcb_PrimitiveLine.create` | `references/pcb-rules.md` §2 & `scripts/check_pcb_geom.py` |
 | 6 | 铺铜/参考面/缝合 | 4 层板 L15 完整地 + L16 不交电源平面（净距 ≥ 20 mil）；**2 层板底层 ≥75% 连续地平面+跨线地桥缝合**；每块局部 GND 铜皮 ≥ 2 颗地过孔 | `references/pcb-rules.md` §3–§5 |
-| 7 | DRC 与几何终检 | 每次会话按实际层数切对应 DRC 规则（4 层 `Multiple Layers Board` / 2 层默认双层规则）；`checkDetailed` totalCount=0；ratlines=0 | `references/workflow-sop.md` §7 |
+| 7 | DRC 与几何终检 | 每次会话按实际层数切对应 DRC 规则（4 层 `Multiple Layers Board` / 2 层默认双层规则）；`checkDetailed` totalCount=0；ratlines=0 | `references/workflow-sop.md` §7 & §7.1 |
 | 8 | 泪滴（可选） | 仅圆形焊盘/过孔；应用后重铺 → DRC → 重新导出 Gerber | `references/pcb-rules.md` §6 |
 | 9 | Gerber 反解析死铜治理 | 全铜层 `G36` 扫描 0 孤岛、0 单孔碎铜；补孔后复查跨层唤醒 | `references/pcb-rules.md` §7 & `scripts/check_gerber_g36.py` |
 | 10 | 丝印与视觉终检 | 顶/底（及 4 层内电层）分别导出渲染图逐字目检：接口线序/档位/极性/安规警示丝印齐全、无遮挡、无压过孔 | `references/pcb-rules.md` §8 |
 | 11 | 制造导出与交付 | 8 项出厂 CheckList 全绿；Gerber/BOM/CPL 时间戳晚于最后一次 save | `references/release-checklist.md` |
+
+> **整板布局/重构可选流程**：按 `references/workflow-sop.md` §4.1 生成 2~4 套候选，固定件锁定，同条件试布后对比并由用户选版；选版前不得覆盖正式工程。局部修线或单器件移动不必走完整流程。
+
+> **从 `.eprj2` 读取 PCB 几何**：用 `scripts/export_pcb_snapshot.py` 通过 JLCEDA API 只读导出快照，再运行 `check_pcb_geom.py` 和 `score_pcb_layout.py`；默认使用独立 headless 会话，避免切换用户正在编辑的页面。该路径不直接解析 `.eprj2` 内不透明的 `history_data`。
 
 ## 快速护栏（最容易出事的 13 条）
 
@@ -74,6 +78,9 @@ description: >-
 | **2/4 层自适应叠层、布局、功率与 135° 布线、开尔文与强弱电隔离、铺铜、泪滴、丝印、Gerber 死铜** | **`references/pcb-rules.md`** |
 | 交付投板前终检 | `references/release-checklist.md` |
 | 调用 `lceda-pro invoke` 并保存输出 | `scripts/invoke_save.py` |
+| 只读审计 `.eprj2` 工程结构、分支、文档引用与 `.epro2` 备份 | `scripts/check_eprj2.py` |
+| 从 `.eprj2` 通过 JLCEDA API 导出 PCB 几何快照 | `scripts/export_pcb_snapshot.py` |
+| 基于 PCB 快照的启发式布局评分（非 CuMind 模型分） | `scripts/score_pcb_layout.py` |
 | 原理图 6 大图论与几何硬断言离线校验 | `scripts/check_sch_graph.py` |
 | PCB 5 大几何不变量（纯 135°/过孔阻焊桥/异网净距）离线校验 | `scripts/check_pcb_geom.py` |
 | Gerber `G36..G37` 死铜孤岛与多孔缝合反解析（默认严查碎铜，可选 `--expect-teardrops`） | `scripts/check_gerber_g36.py` |

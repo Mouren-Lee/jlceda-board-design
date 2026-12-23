@@ -41,8 +41,11 @@ const schDrc = await eda.sch_Drc.check(false, false, true); // []
 
 ```powershell
 # 4) 离线验收尺子（原理图 6 断言 / PCB 5 不变量 / Gerber G36 死铜）
+python scripts/check_eprj2.py Project/<工程>.eprj2 --json
+python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --session <sessionId> --output tmp/pcb_snapshot.json
 python scripts/check_sch_graph.py tmp/sch_plan.json
 python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5
+python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
 python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2  # 若已加圆弧泪滴再追加 --expect-teardrops
 ```
 

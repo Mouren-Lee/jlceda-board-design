@@ -20,8 +20,11 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 - **原理图自动化**：A4/A3 自适应图幅、模块化彩色虚线分区、三级连线、立创基础库优先选型、网表零差异校验。
 - **硬件选型规则**：覆盖电源树、防反接/防倒灌、LDO/MLCC 选型、Type-C、通信接口、模拟采集、继电器/MOS 驱动和 MCU 最小系统。
 - **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
+- **多方案布局评估（可选）**：借鉴 CuMind 的四方案思路，支持关键链路、通道、电源回流、空间装配四类候选，同条件试布后对比并由用户选版。
 - **可制造性检查**：DRC、飞线、泪滴、Gerber `G36..G37` 死铜反解析、双面功能丝印和多模态截图终检。
 - **API 防护**：记录 JLCEDA Pro `V4.1.128` 半离线 CLI 的接口陷阱、参数约束和保存/复检时序。
+- **工程结构审计**：只读检查 `.eprj2` 的 SQLite 完整性、分支、板/原理图/PCB 文档引用与历史记录，并定位最新 `.epro2` 备份。
+- **`.eprj2` 几何导出与布局评分**：通过 JLCEDA API 只读导出 PCB 快照，运行几何断言和本地启发式布局评分。
 - **交付闭环**：Gerber、BOM、CPL 导出与 8 项投板出厂 CheckList。
 
 ### 工作流
@@ -29,7 +32,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 1. 确认 `HALF_OFFLINE` 模式、EDA Session 和工程备份。
 2. 冻结板型、供电树、层数、封装工艺和结构约束。
 3. 分区绘制原理图并完成网表、DRC 与视觉检查。
-4. 离线计算布局和布线几何，确认碰撞、间距和角度断言全部通过。
+4. 离线计算布局和布线几何，确认碰撞、间距和角度断言全部通过；整板布局/重构可先生成多套候选，同条件试布后由用户选版。
 5. 批量写入 PCB，执行铺铜、缝合、DRC 和 Gerber 反解析。
 6. 导出 Gerber/BOM/CPL，完成投板前检查并报告可核验数字。
 
@@ -59,6 +62,8 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 - DRC 通过后仍需导出顶/底层渲染图检查丝印遮挡和极性标识。
 - 用户正在编辑工程时，不要调用可能切换或阻塞编辑器的导出、激活接口。
 
+GitHub地址:https://github.com/Mouren-Lee/jlceda-board-design
+
 ## English
 
 ### Overview
@@ -75,8 +80,11 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 - **Automated schematic workflow**: Adaptive A4/A3 pages, modular dashed partition frames, three-level connectivity, JLCPCB basic-library preference, and zero-difference netlist checks.
 - **Hardware design rules**: Power trees, reverse-current protection, LDO/MLCC selection, Type-C, communication interfaces, analog acquisition, relay/MOS drivers, and MCU minimum systems.
 - **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
+- **Optional multi-candidate layout review**: Borrows CuMind's four-candidate approach—key-path, channel, power/return, and space/assembly—with trial routing under identical conditions and user selection.
 - **Manufacturability checks**: DRC, ratlines, teardrops, Gerber `G36..G37` dead-copper analysis, dual-side functional silkscreen, and multimodal visual inspection.
 - **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.128` half-offline CLI.
+- **Project structure audit**: Read-only inspection of `.eprj2` SQLite integrity, branches, board/schematic/PCB document references, history metadata, and the latest `.epro2` backup.
+- **`.eprj2` geometry export and layout scoring**: Reads PCB geometry from `.eprj2` through the JLCEDA API and produces a snapshot for geometry assertions and heuristic layout scoring.
 - **Release closure**: Gerber, BOM, and CPL export plus an 8-item pre-production checklist.
 
 ### Workflow
@@ -84,7 +92,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 1. Verify `HALF_OFFLINE` mode, the EDA session, and the project backup.
 2. Freeze board type, power tree, layer count, assembly process, and mechanical constraints.
 3. Build the schematic by functional partitions and verify netlist, DRC, and visual checks.
-4. Compute placement and routing geometry offline and require all clearance, collision, and angle assertions to pass.
+4. Compute placement and routing geometry offline and require all clearance, collision, and angle assertions to pass; for full-board placement or redesign, optionally generate multiple candidates, trial-route them under identical conditions, and let the user select the layout.
 5. Write the PCB in batches, then run copper pours, stitching, DRC, and Gerber analysis.
 6. Export Gerber/BOM/CPL, complete the release checklist, and report verifiable metrics.
 
@@ -130,6 +138,9 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 │   └── release-checklist.md
 └── scripts/
     ├── invoke_save.py
+    ├── check_eprj2.py
+    ├── export_pcb_snapshot.py
+    ├── score_pcb_layout.py
     ├── check_sch_graph.py
     ├── check_pcb_geom.py
     └── check_gerber_g36.py
