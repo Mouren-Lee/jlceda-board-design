@@ -23,7 +23,7 @@ description: >-
 ## 核心原则（每个阶段都适用）
 
 1. **半离线 + 显式落盘**：开工前 `lceda-pro mode query` 必须为 `HALF_OFFLINE`，以本地 `.eprj2` 为唯一事实源。`.eprj2` 是 SQLite 3 数据库——只读核查可以 `sqlite3.connect('file:...?mode=ro', uri=True)`，**禁止直接写库**，一切修改走 EDA API。
-2. **先备份，再写入**：任何写操作前在文件系统级复制 `.eprj2` 到 `backup/<project>_before_<step>.eprj2`；写入后显式 `await eda.sch_Document.save()` / `pcb_Document.save()`，并用 `os.stat` 核对磁盘 `.eprj2` 的 `st_mtime`/`st_size` 已更新、`getSplitScreenTree()` 中所有页面 `isUnSaved === 0`。
+2. **先备份，再原地写入**：任何写操作前在文件系统级复制 `.eprj2` 到 `backup/<project>_before_<step>.eprj2`，**随后直接在原工程上修改，不默认创建 `_work` 工作副本**（仅当用户明确要求保留原工程不动时才使用副本）；写入后显式 `await eda.sch_Document.save()` / `pcb_Document.save()`，并用 `os.stat` 核对磁盘 `.eprj2` 的 `st_mtime`/`st_size` 已更新、`getSplitScreenTree()` 中所有页面 `isUnSaved === 0`。
 3. **离线求解 → 断言全 0 → 一次性注入**：不要边调 API 边试错挪器件。先用一次 `invoke` 导出画布快照，Python 离线做布局/布线/几何断言（错误计数严格为 0），把结果 JSON 内嵌进临时 `.js` 文件顶部再批量创建，最后 `save()`。同一次 `invoke` 刚大批改完立刻查 DRC/网表可能读到未刷新缓存，**复检要放在下一次独立 `invoke`**。
 4. **不盲信软件自带能力**：自动布线实测不可用（禁用 `autoRouting`/`startAutoRouting`）；"移除死铜 `preserveSilos: false`" 不清理单孔/热焊盘悬挂铜须，必须解析导出 Gerber 的 `G36..G37` 核验；默认 DRC 不查丝印压丝印/压过孔，必须导出截图目视终检。
 5. **写操作前向用户复述影响范围**；批量写入分块并逐块校验。**不要在用户正在编辑时调用 `openDocument`/`activateDocument`/`getPngFile`**，整图导出曾导致 EDA 卡死。
@@ -94,6 +94,7 @@ description: >-
 | 原理图 6 大图论与几何硬断言离线校验 | `scripts/check_sch_graph.py` |
 | PCB 5 大几何不变量（纯 135°/过孔阻焊桥/异网净距）离线校验 | `scripts/check_pcb_geom.py` |
 | Gerber `G36..G37` 死铜孤岛与多孔缝合反解析（默认严查碎铜，可选 `--expect-teardrops`） | `scripts/check_gerber_g36.py` |
+| 处理 EDA 启动/会话丢失、CLI 超时、四层板扇出与间距等实测问题 | `references/2026-12-24-lceda-eda-session-lessons.md` |
 
 ## 交付时的沟通
 

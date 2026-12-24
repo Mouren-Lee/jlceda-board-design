@@ -13,6 +13,7 @@ python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分�
 
 - 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
 - 写操作前先复制备份：`copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`。
+- **备份后直接修改原 `.eprj2`**，不要默认创建 `_work` 工作副本；只有用户明确要求保留原工程不动时才使用副本。备份只是回退手段，不是改副本的理由。
 - 安装路径不在 PATH 时用绝对路径，例如 `D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe`（可用环境变量 `LCEDA_PRO` 覆盖，见 `scripts/invoke_save.py`）。
 - `.eprj2` 是 SQLite 工程库，`check_eprj2.py` 只校验完整性和文档结构；设计数据位于 `history_data` 的不透明载荷中，完整 PCB 几何检查请用 `.epro2` 备份或受支持的导出文件。
 - **从零新建空白 `.eprj2` 工程与板子**（仅在新建项目时执行）：

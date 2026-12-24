@@ -18,7 +18,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 
 ### 主要能力
 
-- **半离线安全流程**：强制使用 `HALF_OFFLINE` 模式，以本地 `.eprj2` 为唯一事实源；写入前备份，写入后显式保存并核对磁盘状态。
+- **半离线安全流程**：强制使用 `HALF_OFFLINE` 模式，以本地 `.eprj2` 为唯一事实源；写入前备份并原地修改原工程，写入后显式保存并核对磁盘状态。
 - **原理图自动化**：A4/A3 自适应图幅、模块化彩色虚线分区、三级连线、立创基础库优先选型、网表零差异校验。
 - **硬件选型规则**：覆盖电源树、防反接/防倒灌、LDO/MLCC 选型、Type-C、通信接口、模拟采集、继电器/MOS 驱动和 MCU 最小系统。
 - **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
@@ -60,7 +60,7 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 ### 安全约束
 
 - 不要直接写入 `.eprj2` 的 SQLite 数据库；所有工程修改必须通过 EDA API。
-- 任何写操作前先复制 `.eprj2` 到 `backup/`，写后调用 `save()` 并核对文件时间、大小和未保存状态。
+- 任何写操作前先复制 `.eprj2` 到 `backup/`，随后直接在原工程上修改（不默认创建 `_work` 工作副本，除非用户明确要求保留原工程不动）；写后调用 `save()` 并核对文件时间、大小和未保存状态。
 - 不依赖软件自带“移除死铜”结果；必须解析导出 Gerber 的 `G36..G37` 多边形。
 - DRC 通过后仍需导出顶/底层渲染图检查丝印遮挡和极性标识。
 - 用户正在编辑工程时，不要调用可能切换或阻塞编辑器的导出、激活接口。
@@ -79,7 +79,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 
 ### Highlights
 
-- **Offline-first safety workflow**: Requires `HALF_OFFLINE` mode, treats the local `.eprj2` file as the source of truth, backs up before writes, and verifies explicit saves on disk.
+- **Offline-first safety workflow**: Requires `HALF_OFFLINE` mode, treats the local `.eprj2` file as the source of truth, backs up before writes, edits the original project in place, and verifies explicit saves on disk.
 - **Automated schematic workflow**: Adaptive A4/A3 pages, modular dashed partition frames, three-level connectivity, JLCPCB basic-library preference, and zero-difference netlist checks.
 - **Hardware design rules**: Power trees, reverse-current protection, LDO/MLCC selection, Type-C, communication interfaces, analog acquisition, relay/MOS drivers, and MCU minimum systems.
 - **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
@@ -121,7 +121,7 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 ### Safety Rules
 
 - Never write directly to the SQLite database inside `.eprj2`; all project changes must go through the EDA API.
-- Back up `.eprj2` to `backup/` before any write, then call `save()` and verify timestamps, file size, and unsaved state.
+- Back up `.eprj2` to `backup/` before any write, then edit the original project in place (do not create a `_work` copy by default unless the user asks to keep the original untouched); call `save()` and verify timestamps, file size, and unsaved state.
 - Do not trust the built-in “remove dead copper” result; parse `G36..G37` polygons from the exported Gerber.
 - Even after DRC passes, export top/bottom rendered images to check silkscreen overlap and polarity markings.
 - While the user is editing a project, avoid export or activation calls that may switch or block the editor.
