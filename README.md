@@ -1,5 +1,7 @@
 # JLCEDA Board Design Skill
 
+参赛话题：#嘉立创EDA AI生态热身赛
+
 AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering an offline-first workflow, hardware selection rules, EDA API guardrails, and release checks.
 
 [中文说明](#中文说明) | [English](#english)
