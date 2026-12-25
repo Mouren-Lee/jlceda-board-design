@@ -23,10 +23,10 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 - **硬件选型规则**：覆盖电源树、防反接/防倒灌、LDO/MLCC 选型、Type-C、通信接口、模拟采集、继电器/MOS 驱动和 MCU 最小系统。
 - **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
 - **多方案布局评估（可选）**：借鉴 CuMind 的四方案思路，支持关键链路、通道、电源回流、空间装配四类候选，同条件试布后对比并由用户选版。
-- **可制造性检查**：DRC、飞线、泪滴、Gerber `G36..G37` 死铜反解析、双面功能丝印和多模态截图终检。
-- **API 防护**：记录 JLCEDA Pro `V4.1.128` 半离线 CLI 的接口陷阱、参数约束和保存/复检时序。
+- **可制造性检查**：DRC 分簇清零、飞线、等效泪滴脚本（`scripts/add_teardrops.py`）、Gerber `G36..G37` 死铜反解析、双面功能丝印和多模态截图终检。
+- **API 防护**：记录 JLCEDA Pro `V4.1.128` 基线及 `V4.1.140` 差异、接口陷阱、参数约束和保存/复检时序。
 - **工程结构审计**：只读检查 `.eprj2` 的 SQLite 完整性、分支、板/原理图/PCB 文档引用与历史记录，并定位最新 `.epro2` 备份。
-- **`.eprj2` 几何导出与布局评分**：通过 JLCEDA API 只读导出 PCB 快照，运行几何断言和本地启发式布局评分。
+- **`.eprj2` 几何导出、离线 DRC 与布局评分**：通过 JLCEDA API 只读导出 PCB 快照，运行几何断言、DRC-lite 违例分簇、多层 A* 重布、局部编辑推送和本地启发式布局评分。
 - **官方 Skill 伴生架构**：可叠加 `easyeda-cli` 和 `easyeda-format`，同时保留无官方 Skill 时的本地回退路径；提供默认干跑、显式 `--yes` 才执行的安装脚本。
 - **交付闭环**：Gerber、BOM、CPL 导出与 8 项投板出厂 CheckList。
 
@@ -49,7 +49,7 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 
 建议环境：
 
-- 嘉立创 EDA 专业版 `V4.1.128`，`HALF_OFFLINE` 半离线模式
+- 嘉立创 EDA 专业版 `V4.1.128` 基线（`V4.1.140` 差异见 `references/api-pitfalls.md`），`HALF_OFFLINE` 半离线模式
 - `lceda-pro.exe` CLI
 - Windows + PowerShell
 - Python 3（用于离线几何计算与校验脚本）
@@ -84,10 +84,10 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 - **Hardware design rules**: Power trees, reverse-current protection, LDO/MLCC selection, Type-C, communication interfaces, analog acquisition, relay/MOS drivers, and MCU minimum systems.
 - **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
 - **Optional multi-candidate layout review**: Borrows CuMind's four-candidate approach—key-path, channel, power/return, and space/assembly—with trial routing under identical conditions and user selection.
-- **Manufacturability checks**: DRC, ratlines, teardrops, Gerber `G36..G37` dead-copper analysis, dual-side functional silkscreen, and multimodal visual inspection.
-- **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.128` half-offline CLI.
+- **Manufacturability checks**: DRC cluster cleanup, ratlines, equivalent teardrop script (`scripts/add_teardrops.py`), Gerber `G36..G37` dead-copper analysis, dual-side functional silkscreen, and multimodal visual inspection.
+- **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.128` half-offline CLI, with `V4.1.140` deltas noted.
 - **Project structure audit**: Read-only inspection of `.eprj2` SQLite integrity, branches, board/schematic/PCB document references, history metadata, and the latest `.epro2` backup.
-- **`.eprj2` geometry export and layout scoring**: Reads PCB geometry from `.eprj2` through the JLCEDA API and produces a snapshot for geometry assertions and heuristic layout scoring.
+- **`.eprj2` geometry export, offline DRC, and layout scoring**: Reads PCB geometry from `.eprj2` through the JLCEDA API and produces a snapshot for geometry assertions, DRC-lite violation clustering, multi-layer A* rerouting, targeted edit pushes, and heuristic layout scoring.
 - **Companion-skill architecture**: Can compose with `easyeda-cli` and `easyeda-format`, with local fallbacks and an opt-in installer that is dry-run by default.
 - **Release closure**: Gerber, BOM, and CPL export plus an 8-item pre-production checklist.
 
@@ -110,7 +110,7 @@ Place the cloned directory in your agent's skills directory, or instruct the age
 
 Recommended environment:
 
-- JLCEDA Pro `V4.1.128` in `HALF_OFFLINE` mode
+- JLCEDA Pro `V4.1.128` baseline (`V4.1.140` deltas in `references/api-pitfalls.md`) in `HALF_OFFLINE` mode
 - `lceda-pro.exe` CLI
 - Windows + PowerShell
 - Python 3 for offline geometry and verification scripts
@@ -132,7 +132,7 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 .
 ├── SKILL.md
 ├── docs/
-│   ├── JLCEDA_Pro_PCB_Skill_Master_Reference.md  # 人工归档总成（不纳入 Agent 默认路由）
+│   ├── JLCEDA_Pro_PCB_Skill_Master_Reference.md  # 人工归档总成（不纳入 Agent 默认路由，冲突以 references/ 为准）
 │   └── companion-skills.md                       # 官方 Skill 接入与回退设计
 ├── references/
 │   ├── workflow-sop.md
@@ -140,15 +140,23 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 │   ├── hardware-rules.md
 │   ├── pcb-rules.md
 │   ├── api-pitfalls.md
-│   └── release-checklist.md
+│   ├── release-checklist.md
+│   └── pcb-drc-cleanup-playbook.md          # DRC 分簇清理/多层 A* 重布/铺铜孤岛修补/收尾流程
 └── scripts/
     ├── invoke_save.py
     ├── check_eprj2.py
     ├── install_companions.py
     ├── export_pcb_snapshot.py
+    ├── probe_eda_api.js                      # 版本升级后探查字段与 DRC 规则
+    ├── check_pcb_drc_ratlines.js
     ├── score_pcb_layout.py
     ├── check_sch_graph.py
     ├── check_pcb_geom.py
+    ├── pcb_offline_drc.py                   # 离线几何 DRC-lite + 违例分簇
+    ├── pcb_edit_apply.py                    # 走线编辑 + 离线校验 + 推送 JS
+    ├── pcb_multilayer_router.py             # 多端/单焊盘多层 A* 路由器（45°/135° 转向约束）
+    ├── pcb_astar_router_template.py         # 单层双焊盘 A* 教学骨架
+    ├── add_teardrops.py
     └── check_gerber_g36.py
 ```
 

@@ -1,16 +1,17 @@
-# JLCEDA Pro V4.1.128 API 踩坑速查表
+# JLCEDA Pro V4.1.128 / V4.1.140 API 踩坑速查表
 
-> 适用：`HALF_OFFLINE` 半离线 + `lceda-pro.exe invoke`。使用任何 API 前先在此核对；客户端 `doc api` 输出与本表冲突时以客户端为准。
+> 适用：`HALF_OFFLINE` 半离线 + `lceda-pro.exe invoke`。V4.1.128 为基线，V4.1.140 的差异在对应行标注。使用任何 API 前先在此核对；客户端 `doc api` 输出与本表冲突时以客户端为准。
 
 ## 一、会话 / 文档 / 环境
 
 | # | 错误/危险写法 | 后果 | 正确写法 |
 | :-: | :--- | :--- | :--- |
-| 1 | 重启后沿用旧 `sessionId` 或只调 `activateDocument` | `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | 先 `lceda-pro session list`；操作前 `const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `activateDocument(tab)` |
-| 2 | 对已打开页面调 `waitForDocumentReady(tab, 30000)` | 白等 30s 超时 | 直接 `openDocument` + `activateDocument`；原理图再 `sch_Document.waitForAllDocsConsistent({timeoutMs:30000})` |
+| 1 | 重启后沿用旧 `sessionId` 或只调 `activateDocument` | `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | `open --path` 的返回值直接取 `value.sessionId`；`session list` 可能滞后或为空，仅作校验；操作前 `const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `activateDocument(tab)` |
+| 2 | 对已打开页面调 `waitForDocumentReady(tab, 30000)` | 白等 30s 超时 | 直接 `openDocument` + `activateDocument`；原理图再 `sch_Document.waitForAllDocsConsistent({timeoutMs:30000})`；PCB 无 `waitForAllDocsConsistent`，用短暂等待 + `save()` + 文件时间戳核验 |
 | 3 | `dmt_EditorControl.zoomToBoardOutline()` | `TypeError: is not a function` | `eda.pcb_Document.zoomToBoardOutline()`；原理图用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
 | 4 | 重启后 PCB 只见顶层 | 非激活层处于隐藏/单层显示 | `pcb_Layer.setInactiveLayerDisplayMode(0)` + `setInactiveLayerTransparency(0)` + `selectLayer(1)` + `pcb_Document.zoomToBoardOutline()` |
 | 5 | 用 `--args` 传几十 KB JSON / PowerShell 内联 `python -c "..."` | 命令行截断 / 引号解析错 | Python 把 JSON 写进临时 `.js` 顶部，`invoke --code-file`；检查逻辑写成独立 `.py` |
+| 5b | `invoke` 超时后继续复用旧会话，或直接杀掉全部 `lceda-pro` | 后续命令无响应，或误杀用户正在编辑的窗口 | 先 `session list` 确认；只对确认卡死的会话 `session close` → `session abort`；状态不明时再重启客户端，重启前先确认工程已保存 |
 
 ## 二、原理图
 
@@ -41,7 +42,7 @@
 | 21b | `pcb_Layer.getAllLayers().filter(l => l.type === 'SIGNAL')` 直接当启用铜层数 | 返回结果包含未启用的停用内层（`layerStatus === 0`），误判层数 | 必须同时过滤 `l.type === 'SIGNAL' && l.layerStatus === 1` |
 | 22 | `bool(pad.hole)` 判通孔 / 读 `pad.component` / 直接信 `pad.pad[1]` 当通孔宽度 | SOT-89 顶层贴片大焊盘带残留 `hole` 误判双面障碍；`pad.component` 为 `undefined`；**圆形通孔 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是枚举码），当成 `1.7 mil` 窄缝会被布线直接横穿短路！** | 通孔唯一判据 `pad.layer === 12`；父器件用 `String(pad.primitiveId).startsWith(comp.primitiveId)`；**通孔尺寸必加修正：`if (w0 < 10 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63)`**；贴片 `rot % 180 ≈ 90` 时宽高对调 |
 | 23 | `pcb_MathPolygon.createPolygon` 传点对数组或末尾 `'Z'` | 返回 `undefined` | 一维命令数组 `[x0,y0,'L',x1,y1,...,x0,y0]`（首尾重合不加 `'Z'`）或 `['R',x,y,w,h,rot,r]` |
-| 24 | `overwriteCurrentRuleConfiguration(targetCfg)` 传外层对象或规则缺失时静默跳过/回退 `cfgs[0]` | 目标层规则未生效或误用错误规则；重启后还会退回双层板 | 按 `targetLayers`（2/4）匹配规则，未匹配直接 `throw Error`；传内层 `.config`：`overwriteCurrentRuleConfiguration(targetCfg.config)`，每次会话 DRC 前重设 |
+| 24 | `overwriteCurrentRuleConfiguration(targetCfg)` 传外层对象或规则缺失时静默跳过/回退 `cfgs[0]` | 目标层规则未生效或误用错误规则；重启后还会退回双层板 | 按 `targetLayers`（2/4）匹配规则，未匹配直接 `throw Error`；传内层 `.config`：`overwriteCurrentRuleConfiguration(targetCfg.config)`，每次会话 DRC 前重设；可直接用 `scripts/check_pcb_drc_ratlines.js` |
 | 25 | `for (const r of await pcb_Document.getRatlines())` | `TypeError: ratlines is not iterable` | 传 `{ limit: 500 }`，读 `.items` / `.total` |
 | 26 | `pcb_Document.startAutoRouting` / `autoRouting` | 报 `top and bottom layer must be signal layers` 或 30 分钟仅 55% 且违规 | 禁用自动布线，自写几何受控布线器调 `pcb_PrimitiveLine.create` / `pcb_PrimitiveVia.create` |
 | 27 | 用 `pcb_PrimitivePolyline.create` 画铜层走线 | GUI 泪滴工具不识别（只认 Track 导线） | 铜层走线必须用 `pcb_PrimitiveLine.create` |
@@ -57,11 +58,26 @@
 | 32 | 按 UTF-8 + 逗号解析嘉立创 `BOM.csv`/`CPL.csv` | 乱码/列错 | 实为带 `FF FE` 头的 UTF-16LE + 制表符 `\t` |
 | 33 | 直接写 `.eprj2` | 损坏工程 | `.eprj2` 是 SQLite 3，只读可 `sqlite3.connect('file:...?mode=ro', uri=True)`，写入只走 EDA API + `save()` |
 | 34 | `save()` 返回 `true` 就认为落盘 | 在线/半离线都可能未真正落盘 | `os.stat` 核对 `.eprj2` 的 `st_mtime`/`st_size`，`getSplitScreenTree()` 全部 `isUnSaved === 0` |
+| 35 | `pcb_MathPolygon.createPolygon` 画折线多边形后 `pcb_PrimitiveFill.create` 报 `Cannot read properties of undefined (reading 'primitiveId')` | 折线路径未显式闭合，Fill 内部取不到闭合面；`'R'`/`'CIRCLE'` 模式不触发 | 折线路径末尾追加首点：`[x0, y0, 'L', x1, y1, ..., x0, y0]` |
+| 36 | `lib_Footprint.getGeometry(fpUuid, "project")` 读取系统库封装 | 系统库封装返回 `null`，拿不到 `fullBBox`/焊盘 | 第二条参数必须传 `libraryUuid`：`lib_Footprint.getGeometry(fpUuid, libraryUuid)`；可先用 `lib_Footprint.get(fpUuid)` 取库 UUID（LCSC 系统库常用 `0819f05c4eef4c71ace90d822a990e87`）；字段不确定时先跑 `scripts/probe_eda_api.js` |
+| 37 | 只调 `pcb_Document.clearRouting()` 就认为旧走线清干净 | `clearRouting()` 主要清理导线/过孔，不保证清理铺铜、区域、填充和 Polyline；误删会丢板框 | 逐类遍历删除残留图元，**保留 `layer === 11` 的板框 Polyline**，最后 `rebuildAllCopperRegions()` + `save()` |
+| 38 | 依赖 `pcb_PrimitiveLine.getAll()` 的原始属性名（如统一用 `width` 或 `lineWidth`） | 不同版本字段名不同（导线常见 `lineWidth`，过孔常见 `diameter`/`hole`），脚本取到 `undefined` | 脚本中优先用 `getState_LineWidth()` / `getState_Diameter()` 等状态 getter；`Line.create` 参数名是 `width`，读取字段是 `lineWidth`；快照导出统一归一化为 `width` / `outer_dia` / `drill_dia`；升级后先跑 `scripts/probe_eda_api.js` |
+| 39 | 找板框用 `pcb_PrimitiveLine.getAll()` 过滤 `layer === 11` 找不到（返回 0 条）；`pcb_Primitive.getPrimitiveBoardLine()` 在 V4.1.140 返回 `undefined` | 板框不是 Line，而是 Polyline 对象 | 用 `pcb_PrimitivePolyline.getAll()` 过滤 `layer === 11`；其 `polygon` 形如 `{"polygon": ["R", x0, y0, x1, y1, 0, corner]}`（坐标 mil） |
+| 40 | 想查 DRC 报出的 `Slot Region` 对象却不在 pads/vias/tracks 里（`obj2Type="Slot Region"`，id 如 `3593337049a2ae9de55`） | Slot Region 是封装内部的隐藏对象，不在 `pcb_PrimitivePad.getAll()` 里；USB-C 下方误放器件/走线会触发 | 用 `eda.pcb_Primitive.getPrimitivesBBox([id])` 反查包围盒；**单个 id 单独调用**（一次传多个 id 返回的是并集，循环调用会看起来像累积）；USB-C Slot Region 约束为 SMD 焊盘 ≥ 0.6 mm、走线 ≥ 1.1811 mm，USB 引脚应从焊盘下边缘向下扇出 |
+| 41 | 想按网络/区域统计 DRC 违例 | `checkDetailed().violations[]` 的 `obj1/obj2` 是 primitiveId，与导出行列表不一致会错配 | 用 `export_pcb_snapshot.py` 导出的 id 建立 id→对象映射，再按 obj1/obj2 用并查集分簇；回归对比键包含类型/网络/间距/层/位置 |
+| 42 | 批量 `delete(id)` 后马上 `create` 同网络线段/过孔，结果出现“删不掉的旧线段”，且 id 变了、端点被改 | `delete()` 返回 true 但生效有延迟；紧接着 `create` 同网线段时 LCEDA 会把新旧共线/相邻线段自动合并 | 必须：循环 delete → 等 600~800 ms → `getAll()` 确认该网络计数为 0 → 再 create；推送脚本内加 wait |
+| 43 | 出现 length=0 的飞线（start 与 end 同坐标），或 Via-Via 违规 | A* 连续换层可能在同一格点生成两颗完全重合的过孔；同网重复过孔仍会被 DRC/飞线逻辑判为问题 | 按 (net, x, y) 对新增过孔去重；已存在重复时删掉多余那颗后 rebuild + save 再查 |
+| 44 | 想知道泪滴加了多少个 | 泪滴是 `pcb_PrimitiveFill`，不在 pours/lines 里 | `eda.pcb_PrimitiveFill.getAll().length`（与 `add_teardrops.py apply` 的 created 数对照） |
+| 45 | `Component.modify(id,{rotation:...})` 旋转 2-pad 器件后按旧坐标布线 | 旋转绕组件原点进行，两个焊盘的位置互换 | 修改后重新导出/读取焊盘坐标，再做扇出与布线规划 |
+| 46 | 用 `pcb_PrimitiveLine.create` 创建多段共线线段，导出时数量/端点与计划不一致 | LCEDA 自动合并同网共线的相邻/重叠线段（保留或改写 primitiveId） | 不要依赖“创建=导出”；以导出快照为准做后续校验，pin/端点匹配用容差 |
+| 47 | 假设 `checkDetailed({ includeGroups: true }).violations` 是分组对象或按 `groups` 读总数 | 当前版本 `violations` 是数组，`groups` 结构可能不存在，统计为 0 或报错 | 读 `Array.isArray(drc.violations)` 后按 `ruleName + errorType` 自行统计；总数看 `drc.totalCount` |
+| 48 | 假设 `layer === 11` 只有 1 条 Polyline（板框） | 强弱电隔离铣槽也画在 `layer 11`，会把合法槽误判为多余板框或删掉 | 区分主闭合外框与设计内槽；验收时要求“主外框 1 个 + 槽与设计一致”，不是无条件仅 1 条 |
 
-## 五、版本差异提醒（V2 改版实测补充）
+## 五、版本差异提醒（V4.1.140 实测补充）
 
 - `sch_PrimitiveComponent.modify` 支持 `designator` 字段可改位号。
 - 修改属性/标签后需逐个 wait + get。
 - 标签存导线远端；`sch_PrimitiveWire.delete` 会连带删标签。
 - `pcb_PrimitivePad.getAll()` 返回对象无 `.component`、`parentPrimitiveId` 可用。
-- 泪滴：V4.1.128 未开放原生一键泪滴 API，仅在 GUI【工具 → 泪滴】生成（参数见 `pcb-rules.md` §6）；`getGerberFile` 图层枚举中存在 `"TearDrop"` 导出开关。
+- 泪滴：V4.1.128/4.1.140 均未开放原生一键泪滴 API；可用 GUI【工具 → 泪滴】（参数见 `pcb-rules.md` §6）或 `scripts/add_teardrops.py` 生成等效 `pcb_PrimitiveFill`；`getGerberFile` 图层枚举中存在 `"TearDrop"` 导出开关。
+- 字段探查结论：`pcb_MathPolygon.createPolygon` 的 `'L'` 路径必须显式闭合（见 #35）；`lib_Footprint.getGeometry` 对系统库必须传 `libraryUuid`（见 #36）。

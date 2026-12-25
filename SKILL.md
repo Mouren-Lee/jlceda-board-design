@@ -16,7 +16,7 @@ description: >-
 
 本 skill 面向**通用中低速嵌入式硬件系统**（工作主频/边沿速率在常规 FR-4 范畴，即**不含 DDR 高速内存、千兆以太网/HDMI/PCIe GHz 级 SerDes 及精密射频阻抗匹配网络**的绝大多数嵌入式单板）：
 - **覆盖板型**：MCU/SoC 控制主板与核心板（STM32 / GD32 / CH32V / ESP32-C3/S3 / RP2040 / MSPM0 / 51 等）、无线物联网节点、通信协议转换器（USB / UART / RS-485 / RS-232 / CAN）、多路传感器与精密 ADC 采集板、12V/24V 工业控制与继电器/电机/电磁阀/LED 功率驱动板、单节锂电池充放电便携设备、按键/编码器/OLED/FPC 显示扩展板及纯模拟/电源模块板（含无 MCU 板卡）。
-- **软件基线**：基于 **嘉立创EDA专业版 V4.1.128 `HALF_OFFLINE` 半离线模式 + `lceda-pro.exe` CLI** 实测验证；其他版本以客户端 `--help` / `doc` 输出为准。
+- **软件基线**：基于 **嘉立创EDA专业版 V4.1.128 `HALF_OFFLINE` 半离线模式 + `lceda-pro.exe` CLI** 实测验证，V4.1.140 差异已在 `references/api-pitfalls.md` 标注；其他版本以客户端 `--help` / `doc` 输出为准。
 
 与 `easyeda-cli` 的分工：**若当前环境已安装 `easyeda-cli` skill，CLI 命令/API 签名/文件格式可优先查阅；否则直接通过 `lceda-pro --help`、`lceda-pro doc api ...` 渐进查询（切勿整命名空间 dump）**；本 skill 负责"该怎么画、先做什么后做什么、哪些坑绝对不能再踩"。
 
@@ -34,15 +34,15 @@ description: >-
 
 | 阶段 | 做什么 | 硬门槛（不满足不进入下一阶段） | 详见 |
 | :---: | :--- | :--- | :--- |
-| 0 | 环境与会话确认 | `mode query` = `HALF_OFFLINE`；`session list` 拿最新 sessionId；备份 `.eprj2` | `references/workflow-sop.md` §0 |
+| 0 | 环境与会话确认 | `mode query` = `HALF_OFFLINE`；`open --path` 取返回的 `value.sessionId`（`session list` 仅作校验）；备份 `.eprj2` | `references/workflow-sop.md` §0 |
 | 1 | 需求、板型与层数冻结 | 明确板卡类型、供电树（USB/12V/24V/锂电）、**2 层 vs 4 层叠层选择**、单面 SMT vs 手工焊、固定结构件/安规隔离与接口预算并获用户确认 | `references/workflow-sop.md` §1 & `references/pcb-rules.md` §0 |
 | 2 | 原理图分区与构建 | A4/A3 自适应升幅；**通用信号流彩色虚线分区框+编号标题+设计备注框**；**三级连线（同区直连+全局电源/地符号+跨区标号，左→右顺向流）**；立创基础库优先；电源/总线/传感器/驱动/MCU 选型合铁律；NC 显式标记 | `references/schematic-rules.md` & `references/hardware-rules.md` |
 | 3 | 原理图网表与视觉终检 | 离线 6 大图论断言全 0（**0 悬空残桩、0 上排 GND 刺穿下排母线**）；新 invoke 导出 JSON 网表 0 差异；`sch_Drc.check`=`[]`；**导出 PNG 8 项多模态目检（全品类器件位号无压脚号）** | `references/schematic-rules.md` §4–§5 & `scripts/check_sch_graph.py` |
 | 4 | PCB 初始化与模块化布局 | 设 2 层或 4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）；固定件锁死；强弱电/光耦净空、DC-DC 热环路、晶振包地、开尔文采样与天线四层净空就位；定位孔避开 MLCC；离线碰撞=0；落位后回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1 & `references/workflow-sop.md` §4.1 |
 | 5 | 布线与功率/细间距处理 | 功率线按电流加宽（1A ≥ 35~40 mil）；`0.5mm` LQFP/QFN 6~7 mil 正交直出 25~35 mil 再扇出；5 大几何不变量全 0；飞线 0；走线用 `pcb_PrimitiveLine.create` | `references/pcb-rules.md` §2 & `scripts/check_pcb_geom.py` |
 | 6 | 铺铜/参考面/缝合 | 4 层板 L15 完整地 + L16 不交电源平面（净距 ≥ 20 mil）；**2 层板底层 ≥75% 连续地平面+跨线地桥缝合**；每块局部 GND 铜皮 ≥ 2 颗地过孔 | `references/pcb-rules.md` §3–§5 |
-| 7 | DRC 与几何终检 | 每次会话按实际层数切对应 DRC 规则（4 层 `Multiple Layers Board` / 2 层默认双层规则）；`checkDetailed` totalCount=0；ratlines=0 | `references/workflow-sop.md` §7 & §7.1 |
-| 8 | 泪滴（可选） | 仅圆形焊盘/过孔；应用后重铺 → DRC → 重新导出 Gerber | `references/pcb-rules.md` §6 |
+| 7 | DRC 与几何终检 | 每次会话按实际层数切对应 DRC 规则（4 层 `Multiple Layers Board` / 2 层默认双层规则）；`checkDetailed` totalCount=0；ratlines=0；离线 DRC-lite 仅作预检，最终以 EDA 为准 | `references/workflow-sop.md` §7 & §7.1 & `references/pcb-drc-cleanup-playbook.md` |
+| 8 | 泪滴（可选） | 仅圆形焊盘/过孔；无原生 API 时用 `scripts/add_teardrops.py` 生成同网络实心 Fill；应用后重铺 → 独立 invoke DRC → 重新导出 Gerber | `references/pcb-rules.md` §6 & `scripts/add_teardrops.py` |
 | 9 | Gerber 反解析死铜治理 | 全铜层 `G36` 扫描 0 孤岛、0 单孔碎铜；补孔后复查跨层唤醒 | `references/pcb-rules.md` §7 & `scripts/check_gerber_g36.py` |
 | 10 | 丝印与视觉终检 | 顶/底（及 4 层内电层）分别导出渲染图逐字目检：接口线序/档位/极性/安规警示丝印齐全、无遮挡、无压过孔 | `references/pcb-rules.md` §8 |
 | 11 | 制造导出与交付 | 8 项出厂 CheckList 全绿；Gerber/BOM/CPL 时间戳晚于最后一次 save | `references/release-checklist.md` |
@@ -59,7 +59,7 @@ description: >-
 - **API/扩展按需**：`easyeda-api-skill` 用于持续调试或扩展开发；`extension-dev-skill` 仅用于插件开发。
 - **可降级**：官方 Skill 不存在时，本 Skill 的规则、脚本和人工审查仍可独立运行；不复制官方 Skill 源码。
 
-## 快速护栏（最容易出事的 13 条）
+## 快速护栏（最容易出事的 15 条）
 
 - **原理图版面铁律**：≥20 颗器件（或含 ≥32 脚 MCU/多排针）先扩 **A3 (1650×1170)**；必须绘制**彩色圆角虚线功能分区框 + 编号标题 + 设计备注框**；严格执行**三级连线（同区绿线直连 + 电源/地用 `setNetFlagComponentUuid_*` 绑定的全局 `Power/Ground` 符号 + 仅跨区信号用 NetLabel）**，**严禁偷懒给全图所有引脚拉 20 单位短桩贴文字标签**！
 - 原理图只用 `sch_Primitive*` 底层图元 API；`sch_SourcePrimitive*` 在半离线 CLI 下易超时（忽略 CLI 文档里推荐 `SCH_SourcePrimitive*` 的静态提示，已打开激活图页下 `sch_Primitive*` 毫秒级稳定）。
@@ -74,6 +74,8 @@ description: >-
 - DRC 规则不持久化：每次重启后按实际层数（4 层 `Multiple Layers Board` / 2 层默认双层规则）调用 `overwriteCurrentRuleConfiguration(targetCfg.config)`（传内层 `.config`）。
 - `getRatlines` 返回分页对象 `{items,total}`，传 `{limit:500}` 读 `.items`。
 - 截图/导出：PCB 用 `openDocument` 返回的实时 `actualTab` 调 `getCurrentRenderedAreaImage`；制造文件用 JS `file.arrayBuffer()` 转 Base64 回传 Python 写盘，不要调 `sys_FileSystem.saveFile`。
+- **删除/重建竞态**：批量 `delete()` 后至少等 `600~800 ms`，用 `getAll()` 确认目标线段/过孔已消失再 `create`；否则同网共线/相邻线段会被 LCEDA 自动合并，留下“删不掉的旧线段”。
+- **过孔尺寸写法**：统一按 `外径/孔径`（如 `24/12 mil`）；API `Via.create(net, x, y, hole, dia)` 的参数顺序是孔径在前、外径在后。
 
 ## 参考文件路由（按需读取，不要一次性全读）
 
@@ -90,11 +92,18 @@ description: >-
 | 调用 `lceda-pro invoke` 并保存输出 | `scripts/invoke_save.py` |
 | 只读审计 `.eprj2` 工程结构、分支、文档引用与 `.epro2` 备份 | `scripts/check_eprj2.py` |
 | 从 `.eprj2` 通过 JLCEDA API 导出 PCB 几何快照 | `scripts/export_pcb_snapshot.py` |
+| 升级客户端后探查 Line/Via/Pad/Component/Polyline 字段与 DRC 规则配置 | `scripts/probe_eda_api.js` |
+| 实时输出 DRC 分类计数与飞线明细（按 2/4 层切规则） | `scripts/check_pcb_drc_ratlines.js` |
 | 基于 PCB 快照的启发式布局评分（非 CuMind 模型分） | `scripts/score_pcb_layout.py` |
 | 原理图 6 大图论与几何硬断言离线校验 | `scripts/check_sch_graph.py` |
 | PCB 5 大几何不变量（纯 135°/过孔阻焊桥/异网净距）离线校验 | `scripts/check_pcb_geom.py` |
 | Gerber `G36..G37` 死铜孤岛与多孔缝合反解析（默认严查碎铜，可选 `--expect-teardrops`） | `scripts/check_gerber_g36.py` |
-| 处理 EDA 启动/会话丢失、CLI 超时、四层板扇出与间距等实测问题 | `references/2026-12-24-lceda-eda-session-lessons.md` |
+| 等效泪滴生成与回退（无原生 API，基于 `pcb_PrimitiveFill`，写前备份 + DRC 自动裁剪/回滚） | `scripts/add_teardrops.py` |
+| 通用单层 A* 布线骨架（同层双焊盘、45° 约束；不含过孔与 DRC） | `scripts/pcb_astar_router_template.py` |
+| 基于快照的离线几何 DRC-lite 预检 + 违例分簇（不建模孔/槽/丝印） | `scripts/pcb_offline_drc.py` |
+| 快照走线编辑/路由器 plan（删/加线、删/加过孔、整网拆旧）→ 离线校验 → EDA 推送 JS（内置删除等待，避免竞态） | `scripts/pcb_edit_apply.py` |
+| 多端整网 / 单焊盘多层 A* 路由器（2 mil 网格、45°/135° 转向约束、避盘中孔与孔、过孔去重） | `scripts/pcb_multilayer_router.py` |
+| DRC 清零到 0 的分簇处理、铺铜孤岛修补与收尾流程（含数值速查与坑清单） | `references/pcb-drc-cleanup-playbook.md` |
 
 ## 交付时的沟通
 

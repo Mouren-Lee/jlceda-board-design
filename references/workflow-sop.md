@@ -6,11 +6,12 @@
 
 ```powershell
 lceda-pro.exe mode query          # 必须返回 HALF_OFFLINE
-lceda-pro.exe session list        # 重启后 sessionId 会变，先取最新
-lceda-pro.exe open --path <绝对路径.eprj2>   # 绑定确切磁盘路径（比欢迎页手动打开更可靠）
+lceda-pro.exe session list        # 查询已有会话；重启后 sessionId 会变，可能滞后
+lceda-pro.exe open --path <绝对路径.eprj2>   # 绑定确切磁盘路径，返回值里直接取 value.sessionId
 python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分支、文档结构与最新 .epro2 备份
 ```
 
+- `open --path` 返回的 `value.sessionId` 是首选会话 ID；`session list` 可能为空或滞后，不要仅凭它判断会话不可用。
 - 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
 - 写操作前先复制备份：`copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`。
 - **备份后直接修改原 `.eprj2`**，不要默认创建 `_work` 工作副本；只有用户明确要求保留原工程不动时才使用副本。备份只是回退手段，不是改副本的理由。
@@ -23,6 +24,19 @@ python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分�
   const boardName = await eda.dmt_Board.createBoard();
   await eda.dmt_Project.waitForReady().catch(() => {});
   ```
+
+### 0.1 启动、会话丢失与超时恢复
+
+- 正常启动优先 `lceda-pro open --path <绝对路径.eprj2> --headless true`，直接取返回值里的 `value.sessionId`；`session list` 可能不会立即出现新会话，不要只依赖它。
+- 若直接用短生命周期 `exec_command` 启动 GUI 出现 `EPIPE`/进程退出，或 `Start-Process -WindowStyle Hidden` 后命令空间不可用：用一个常驻控制台启动 EDA，等待约 12 s 后再 `open --path`。
+  ```powershell
+  Start-Process -FilePath 'C:\Windows\System32\cmd.exe' `
+    -ArgumentList @('/k', '"D:\CodeAPP\LCEDA\lceda-pro\lceda-pro.exe"')
+  Start-Sleep -Seconds 12
+  & 'D:\CodeAPP\LCEDA\lceda-pro\lceda-pro.exe' open --path 'D:\path\to\project.eprj2'
+  ```
+- `invoke` 超时后先 `lceda-pro session list` 确认会话状态；只对确认卡死的会话执行 `session close` → `session abort`，不要无差别杀全部 `lceda-pro` 进程（可能误杀用户正在编辑的窗口）。状态不明时再重启客户端，重启前先确认用户工程已保存。
+- 操作文档前：`const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `activateDocument(tab)`；`pcb_Document.waitForAllDocsConsistent` 不存在（仅原理图有），PCB 写入后使用短暂等待 + `save()` + 磁盘 `st_mtime`/`st_size` 核验。
 
 ## 1. 需求、板型与层数约束冻结
 
@@ -144,18 +158,20 @@ await eda.pcb_Document.zoomToBoardOutline();   // 在 pcb_Document 上，不是 
 ```js
 const targetLayers = 4; // 按实际板卡填 2 或 4
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
-// 4 层板选 Multiple Layers Board (6/6mil, 过孔 12/24mil)；2 层板选 2 Layers / Default 双层规则
+// 4 层板选 Multiple Layers Board (6/6mil, 过孔外径/孔径 24/12mil)；2 层板选 2 Layers / Default 双层规则
 const targetCfg = targetLayers === 4
   ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-  : cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name));
+  : cfgs.find(c => /2\s*Layers|Single.*Double|Double/i.test(c.name));
 if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，中止 DRC 避免误用默认规则`);
 await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config); // 传内层 .config
 const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });   // drc.totalCount === 0
 const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.total === 0
 ```
 
-- 规则不持久化，每次重启会话跑 DRC 前都要重设。
-- 几何终检用 Python 离线校验：运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距）；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（若已执行泪滴可追加 `--expect-teardrops`）。
+- 规则不持久化，每次重启会话跑 DRC 前都要重设。可直接用 `scripts/check_pcb_drc_ratlines.js` 一次性输出规则名、DRC 分类计数和飞线明细；该脚本会切换文档，用户正在编辑时改用独立会话。
+- `checkDetailed({ includeGroups: true }).violations` 每项包含 `ruleName`、`errorType`、`obj1/obj2`（图元 ID）、`obj1Type/obj2Type`、`position`，可按 `ruleName + errorType` 分组统计（常见分组：`copperThickness1oz` 安全间距、`otherClearance` 器件间距、`Common` 未连接）；`getRatlines({ limit: 500 })` 返回 `{ items, total }`，`items` 可按 `net` 统计飞线网络。离线布线 0 error 不等于 EDA DRC 0，必须写入后在独立 `invoke` 复检。
+- 几何终检用 Python 离线校验：运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距；6.5 是安全余量）；`python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json`（DRC-lite 预检/分簇，默认 6.0 贴近 JLC 0.152 mm，不建模孔/槽/丝印/板边）；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（若已执行泪滴可追加 `--expect-teardrops`）。
+- 等效泪滴（无原生 API）：`python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json` 离线规划，`python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <绝对路径.eprj2>` 自动备份后原地写入并复检 DRC；详见 `pcb-rules.md` §6。
 
 ### 7.1 从 `.eprj2` 导出 PCB 快照与布局评分
 
@@ -172,6 +188,13 @@ python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
 - 省略 `--session` 时脚本尝试以 headless 方式打开 `.eprj2` 并自动关闭；若当前客户端未启动或文档未就绪，先打开 JLCEDA Pro 重试，或改用 `--visible`。
 - 多 PCB 工程用 `--board <名称或UUID>` 指定目标；快照只写入 `tmp/`，不写回 `.eprj2`。
 - `score_pcb_layout.py` 是启发式参考分，会纳入 `check_pcb_geom.py` 的几何错误；它不是 CuMind V11 模型分，不能替代原生 DRC、飞线和人工分层图检查。
+- 局部修线/整网重布闭环（详见 `pcb-drc-cleanup-playbook.md` §3–§5）：
+  ```powershell
+  python scripts/pcb_multilayer_router.py tmp/pcb_snapshot.json --mode net --nets "PA8:8:1,2,16:8:16" --out tmp/route_plan.json
+  python scripts/pcb_edit_apply.py tmp/pcb_snapshot.json tmp/route_plan.json --out-snapshot tmp/updated_snapshot.json --out-js tmp/push_edits.js
+  python scripts/invoke_save.py <sessionId> tmp/push_edits.js tmp/push_out.json
+  ```
+  `pcb_edit_apply.py` 会自动读取 plan 的 `replace_nets` 先删旧线/旧过孔，内置删除等待与回读确认；手动 edits 可用 `--replace-nets NET1,NET2`。
 
 ## 8. 截图与导出
 
@@ -193,7 +216,7 @@ const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(actualTab);
 
 | 现象 | 原因 | 处理 |
 | :--- | :--- | :--- |
-| `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | 重启后 session 变化或标签页未激活 | 重新 `session list`；操作前 `openDocument(uuid)` + `activateDocument(tab)`，原理图配 `waitForAllDocsConsistent` |
+| `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | 重启后 session 变化或标签页未激活 | 重新 `open --path` 取返回的 `value.sessionId`（或 `session list` 校验）；操作前 `openDocument(uuid)` + `activateDocument(tab)`，原理图配 `waitForAllDocsConsistent` |
 | 对已打开页面调 `waitForDocumentReady` 卡 30s | 已就绪页不再触发 ready 事件 | 直接 `openDocument` + `activateDocument` |
 | `zoomToBoardOutline is not a function` | 挂错对象 | 用 `eda.pcb_Document.zoomToBoardOutline()`；原理图全图居中用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
 | 半离线保存后重启丢内容 | 只调了 `waitForAllDocsConsistent` 未 `save()`，或 `save()` 未落盘 | 显式 `save()` + `os.stat` 核对磁盘 `.eprj2` |

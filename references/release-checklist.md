@@ -3,12 +3,12 @@
 只有以下 8 项全部绿灯，才能向用户报告"可直接打板"。报告时附上每项实测数字。
 
 - [ ] **1. 落盘无未保存项**：`getSplitScreenTree()` 中所有原理图与 PCB 标签页 `isUnSaved === 0`；磁盘 `.eprj2` 的 `st_mtime`/`st_size` 在最后一次 `save()` 后已更新；已做阶段备份。
-- [ ] **2. 原理图分区版面、三级连线与 PCB 网表 100% 一致**：原理图已按功能划分为彩色虚线圆角框 + 编号标题 + 设计备注框（≥20 器件已扩 A3，输入接口左置顺向流），同区电路实线直连、电源/地全部采用带竖直引线的标准 `Power/Ground` 图形符号（**0 悬空残桩线、0 上排 GND 刺穿下排电源母线、阻容及 `SW/JP/Y` 全品类位号无压线/压脚号**，已通过 PNG 8 项视觉自检）；原理图与 PCB 导出的 `JLCEDA` JSON 网表逐网络、逐引脚比对 **0 差异**；有意悬空引脚全部标 NC；`sch_Drc.check` = `[]`；无器件重叠。
-- [ ] **3. 对应层数 DRC 0 违规 & 0 飞线**：按板卡实际层数（4 层切 `JLCPCB Capability(Multiple Layers Board)`，2 层切双层板规则）调用 `overwriteCurrentRuleConfiguration(targetCfg.config)`，确认 `pcb_Drc.checkDetailed` 的 `totalCount === 0`、`getRatlines({limit:500}).total === 0`。
+- [ ] **2. 原理图分区版面、三级连线与 PCB 网表 100% 一致**：原理图已按功能划分为彩色虚线圆角框 + 编号标题 + 设计备注框（≥20 器件已扩 A3，输入接口左置顺向流），同区电路实线直连、电源/地全部采用带竖直引线的标准 `Power/Ground` 图形符号（**0 悬空残桩线、0 上排 GND 刺穿下排电源母线、阻容及 `SW/JP/Y` 全品类位号无压线/压脚号**，已通过 PNG 8 项视觉自检）；原理图与 PCB 导出的 `JLCEDA` JSON 网表逐网络、逐引脚比对 **0 差异**，且 `pcb_PrimitiveComponent.getAll().length` 与原理图器件数一致；有意悬空引脚全部标 NC；`sch_Drc.check` = `[]`；无器件重叠。
+- [ ] **3. 对应层数 DRC 0 违规 & 0 飞线**：按板卡实际层数（4 层切 `JLCPCB Capability(Multiple Layers Board)`，2 层切双层板规则）调用 `overwriteCurrentRuleConfiguration(targetCfg.config)`，确认 `pcb_Drc.checkDetailed` 的 `totalCount === 0`、`getRatlines({limit:500}).total === 0`；逐类统计 `violations`，确认 `copperThickness1oz`、`otherClearance`、`Common` 均为 0；板框层 `layer === 11` 有 1 个主闭合外框，若设计含强弱电隔离铣槽则槽数与图纸一致（不能把合法槽误判为多余板框）。
 - [ ] **4. 走线 5 大几何不变量全 0 与功率载流达标**：0 非 45° 歪线、0 直角（85°~95°）、0 锐角酸角（< 85°）、0 非 135° 拐角（含 T/十字交点）、0 贴盘过孔（全部过孔距 SMD 焊盘边缘 ≥ 8.0 mil 且内部过孔盖油）、**0 异网铜皮安全净距违规（线-线/线-盘/线-孔边缘净距 ≥ 6.5~7.0 mil）**；电源/电机/继电器功率走线宽度满足峰值载流（1 oz 外层 1A ≥ 35~40 mil，0.5A ≥ 20~25 mil）；强弱电/光耦隔离带净空达标。
 - [ ] **5. 通用嵌入式硬件选型深度复核**：① 电容降额（5V 轨 ≥10µF 用 ≥0805/25V，12V/24V 输入配电解/固态阻尼与正确 `Vrwm` TVS，AMS1117 输出 ESR 匹配）；② 电源安全（12V/24V 防反接 P-MOS 含 `G-S` 稳压管、对外供电防倒灌限流、锂电路径管理、PTC 与下游预算自洽）；③ 总线与模拟（I2C 2.2~4.7k 上拉、SPI 多从机 CS 上拉、CAN/485 电平与 120Ω 终端、5V 信号未直入非 FT 模拟 ADC 脚且高阻分压并采样电容）；④ 功率驱动（继电器/电磁阀/蜂鸣器必并反向续流二极管、3.3V 驱动用逻辑电平 MOS 且 `G-S` 下拉）；⑤ 主控（晶振 `2*(CL-C_stray)` 与低阻跨导达标、`BOOT0` 串 10kΩ / ESP32 Strapping 无冲突、`NRST` 复位电容为 `100 nF` 未阻塞 SWD、`PA15/PB3/PB4` 复用已注明关闭 JTAG、`LSE` 未直连长排针、`3.3V` 轨 LED 未误用 3.1V 翠绿灯配 1kΩ）。
 - [ ] **6. Gerber `G36` 多边形 0 孤岛 & 多孔缝合**：解析 `Gerber.zip` 全部启用铜层文件确认 0 悬空死铜，紧耦合差分走廊与天线区无表层杂铜，每块保留的局部 GND 铺铜 ≥ 2 颗地过孔缝合；4 层板内电层分割不重叠且带 GND 平衡铜，2 层板底层 GND 连续度达标且跨线处有地桥过孔。
-- [ ] **7. 制造包齐全且时间戳最新**：`Gerber.zip`（含所有启用铜层 `GTL / [G1 / G2] / GBL`、阻焊 `GTS/GBS`、丝印 `GTO/GBO`、锡膏 `GTP/GBP`、边框 `GKO` 及钻孔 `.DRL`）、`BOM.csv/.xlsx`（优先立创基础库 Basic Part）、`CPL.csv` 全部非空，生成时间晚于最后一次 `save()`。
+- [ ] **7. 制造包齐全且时间戳最新**：仅在 DRC 0 + 飞线 0（第 3/4 项）后导出；`Gerber.zip`（含所有启用铜层 `GTL / [G1 / G2] / GBL`、阻焊 `GTS/GBS`、丝印 `GTO/GBO`、锡膏 `GTP/GBP`、边框 `GKO` 及钻孔 `.DRL`）、`BOM.csv/.xlsx`（优先立创基础库 Basic Part）、`CPL.csv` 全部非空，生成时间晚于最后一次 `save()`。
 - [ ] **8. 顶/底/内电层截图视觉终检通过**：肉眼确认接口功能丝印齐全且无遮挡、无位号重叠、无丝印压过孔或侵入露铜环、极性元件（钽电容 `+` / 二极管 / 芯片 1 脚）标识清晰。
 
 ## 常用核验命令模板
@@ -23,7 +23,7 @@ const targetLayers = 4; // 按实际板卡填 2 或 4
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
 const targetCfg = targetLayers === 4
   ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-  : cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name));
+  : cfgs.find(c => /2\s*Layers|Single.*Double|Double/i.test(c.name));
 if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，中止 DRC 避免误用默认规则`);
 await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config);
 const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
@@ -44,6 +44,7 @@ const schDrc = await eda.sch_Drc.check(false, false, true); // []
 python scripts/check_eprj2.py Project/<工程>.eprj2 --json
 python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --session <sessionId> --output tmp/pcb_snapshot.json
 python scripts/check_sch_graph.py tmp/sch_plan.json
+python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json
 python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5
 python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
 python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2  # 若已加圆弧泪滴再追加 --expect-teardrops
