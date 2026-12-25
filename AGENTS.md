@@ -7,6 +7,7 @@
 - 本仓库是嘉立创 EDA 专业版的 Agent Skill。`SKILL.md` 是执行入口，详细规则应按任务需要从 `references/` 加载；`scripts/invoke_save.py` 用于在运行中的 JLCEDA 会话执行脚本，`scripts/check_eprj2.py` 可只读审计 `.eprj2`，`scripts/export_pcb_snapshot.py` 通过 EDA API 导出 PCB 几何快照。
 - 仓库没有构建系统或自动化测试。提交前至少执行 `python -m py_compile scripts/invoke_save.py scripts/check_eprj2.py scripts/install_companions.py scripts/export_pcb_snapshot.py scripts/score_pcb_layout.py scripts/check_sch_graph.py scripts/check_pcb_geom.py scripts/check_gerber_g36.py` 和 `git diff --check`。
 - 保持 `README.md` 双语，核心技能与参考文档以中文为主；命令、API、参数名和标识符应保持原样。修改阈值或流程后，同步核对 `SKILL.md` 与对应参考文档。
+- 外部文献/参考资料（PDF、Datasheet、厂商文档等）统一放入 `datasource/`；该目录已在 `.gitignore` 中忽略，不纳入 Git。提炼后的规则写入 `references/`，来源只写文献名称/版本，不引用本地路径。
 - 禁止直接写入 `.eprj2` 的 SQLite 数据库；所有工程修改必须通过 EDA API。使用 `HALF_OFFLINE`，写前备份，调用 `save()` 后核验磁盘状态。
 - 提交信息使用简洁的祈使句，例如 `Add bilingual README`。PR 需说明目的、影响文件、验证结果；涉及 EDA 流程时补充版本、证据和未验证步骤。
 
@@ -15,6 +16,7 @@
 - `SKILL.md` is the agent-facing entry point, defining the workflow, hard gates, and reference routing.
 - `references/` contains task-specific guidance for workflows, schematics, hardware, PCB design, API pitfalls, and release checks. Load only relevant files.
 - `docs/` contains the archived master reference and the companion-skill layering/fallback design.
+- `datasource/` is a local, untracked folder for external reference documents (PDFs, datasheets, vendor manuals); do not commit its contents.
 - `scripts/` contains stdlib-only helpers: `invoke_save.py` (CLI wrapper), `check_eprj2.py` (read-only `.eprj2` structure auditor), `install_companions.py` (opt-in official companion installer), `export_pcb_snapshot.py` (EDA API geometry exporter), `score_pcb_layout.py` (heuristic layout scorer), `check_sch_graph.py` (schematic 6-invariant checker), `check_pcb_geom.py` (PCB 5-invariant checker), and `check_gerber_g36.py` (Gerber G36 dead-copper analyzer).
 - There is no application source tree or automated test suite.
 
@@ -49,6 +51,7 @@ Pull requests should explain the purpose, list affected files, link related issu
 - Never write `.eprj2` SQLite databases directly; modify projects through the EDA API.
 - Use `HALF_OFFLINE`, back up `.eprj2` before writes, call `save()`, and verify disk state.
 - Do not commit local `.eprj2` files, backups, manufacturing exports, or credentials.
+- Keep external reference documents in the untracked `datasource/` directory; do not commit them or link to local paths from tracked docs.
 - Avoid calls that activate documents or block the editor while the user is editing.
 
 ## Agent-Specific Instructions

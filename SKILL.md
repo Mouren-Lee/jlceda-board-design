@@ -38,14 +38,14 @@ description: >-
 | 1 | 需求、板型与层数冻结 | 明确板卡类型、供电树（USB/12V/24V/锂电）、**2 层 vs 4 层叠层选择**、单面 SMT vs 手工焊、固定结构件/安规隔离与接口预算并获用户确认 | `references/workflow-sop.md` §1 & `references/pcb-rules.md` §0 |
 | 2 | 原理图分区与构建 | A4/A3 自适应升幅；**通用信号流彩色虚线分区框+编号标题+设计备注框**；**三级连线（同区直连+全局电源/地符号+跨区标号，左→右顺向流）**；立创基础库优先；电源/总线/传感器/驱动/MCU 选型合铁律；NC 显式标记 | `references/schematic-rules.md` & `references/hardware-rules.md` |
 | 3 | 原理图网表与视觉终检 | 离线 6 大图论断言全 0（**0 悬空残桩、0 上排 GND 刺穿下排母线**）；新 invoke 导出 JSON 网表 0 差异；`sch_Drc.check`=`[]`；**导出 PNG 8 项多模态目检（全品类器件位号无压脚号）** | `references/schematic-rules.md` §4–§5 & `scripts/check_sch_graph.py` |
-| 4 | PCB 初始化与模块化布局 | 设 2 层或 4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）；固定件锁死；强弱电/光耦净空、DC-DC 热环路、晶振包地、开尔文采样与天线四层净空就位；定位孔避开 MLCC；离线碰撞=0；落位后回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1 & `references/workflow-sop.md` §4.1 |
-| 5 | 布线与功率/细间距处理 | 功率线按电流加宽（1A ≥ 35~40 mil）；`0.5mm` LQFP/QFN 6~7 mil 正交直出 25~35 mil 再扇出；5 大几何不变量全 0；飞线 0；走线用 `pcb_PrimitiveLine.create` | `references/pcb-rules.md` §2 & `scripts/check_pcb_geom.py` |
-| 6 | 铺铜/参考面/缝合 | 4 层板 L15 完整地 + L16 不交电源平面（净距 ≥ 20 mil）；**2 层板底层 ≥75% 连续地平面+跨线地桥缝合**；每块局部 GND 铜皮 ≥ 2 颗地过孔 | `references/pcb-rules.md` §3–§5 |
+| 4 | PCB 初始化与模块化布局 | 设 2 层或 4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）；固定件锁死；强弱电/光耦净空、DC-DC 热环路、晶振包地、开尔文采样与天线四层净空就位；定位孔避开 MLCC；离线碰撞=0；落位后回读焊盘实测坐标；EMC 分区/回流路径按 `emc-dfm-rules.md` 复核 | `references/pcb-rules.md` §0–§1、`references/emc-dfm-rules.md` §1–§4 & `references/workflow-sop.md` §4.1 |
+| 5 | 布线与功率/细间距处理 | 功率线按电流加宽（1A ≥ 35~40 mil）；`0.5mm` LQFP/QFN 6~7 mil 正交直出 25~35 mil 再扇出；3W/换层缝合/差分耦合/立碑检查按 `emc-dfm-rules.md`；5 大几何不变量全 0；飞线 0；走线用 `pcb_PrimitiveLine.create` | `references/pcb-rules.md` §2、`references/emc-dfm-rules.md` §5–§8 & `scripts/check_pcb_geom.py` |
+| 6 | 铺铜/参考面/缝合 | 4 层板 L15 完整地 + L16 不交电源平面（净距 ≥ 20 mil）；**2 层板底层 ≥75% 连续地平面+跨线地桥缝合**；每块局部 GND 铜皮 ≥ 2 颗地过孔；关键信号 0 跨分割/已桥接 | `references/pcb-rules.md` §3–§5 & `references/emc-dfm-rules.md` §1 |
 | 7 | DRC 与几何终检 | 每次会话按实际层数切对应 DRC 规则（4 层 `Multiple Layers Board` / 2 层默认双层规则）；`checkDetailed` totalCount=0；ratlines=0；离线 DRC-lite 仅作预检，最终以 EDA 为准 | `references/workflow-sop.md` §7 & §7.1 & `references/pcb-drc-cleanup-playbook.md` |
 | 8 | 泪滴（可选） | 仅圆形焊盘/过孔；无原生 API 时用 `scripts/add_teardrops.py` 生成同网络实心 Fill；应用后重铺 → 独立 invoke DRC → 重新导出 Gerber | `references/pcb-rules.md` §6 & `scripts/add_teardrops.py` |
 | 9 | Gerber 反解析死铜治理 | 全铜层 `G36` 扫描 0 孤岛、0 单孔碎铜；补孔后复查跨层唤醒 | `references/pcb-rules.md` §7 & `scripts/check_gerber_g36.py` |
-| 10 | 丝印与视觉终检 | 顶/底（及 4 层内电层）分别导出渲染图逐字目检：接口线序/档位/极性/安规警示丝印齐全、无遮挡、无压过孔 | `references/pcb-rules.md` §8 |
-| 11 | 制造导出与交付 | 8 项出厂 CheckList 全绿；Gerber/BOM/CPL 时间戳晚于最后一次 save | `references/release-checklist.md` |
+| 10 | 丝印与视觉终检 | 顶/底（及 4 层内电层）分别导出渲染图逐字目检：接口线序/档位/极性/保险丝与电池安规警示丝印齐全、无遮挡、无压过孔 | `references/pcb-rules.md` §8 & `references/emc-dfm-rules.md` §11 |
+| 11 | 制造导出与交付 | 8 项出厂 CheckList 全绿 + 项目适用的 EMC/DFM/拼板补充检查全绿；Gerber/BOM/CPL 时间戳晚于最后一次 save | `references/release-checklist.md` & `references/emc-dfm-rules.md` §9、§12 |
 
 > **整板布局/重构可选流程**：按 `references/workflow-sop.md` §4.1 生成 2~4 套候选，固定件锁定，同条件试布后对比并由用户选版；选版前不得覆盖正式工程。局部修线或单器件移动不必走完整流程。
 
@@ -86,6 +86,7 @@ description: >-
 | **通用嵌入式硬件设计（12V/24V/锂电电源、防反接/防倒灌、I2C/SPI/485/CAN、ADC/传感器、继电器/MOS/光耦、MCU 核心）** | **`references/hardware-rules.md`** |
 | 调用任何 EDA API 前核对签名与踩坑 | `references/api-pitfalls.md` |
 | **2/4 层自适应叠层、布局、功率与 135° 布线、开尔文与强弱电隔离、铺铜、泪滴、丝印、Gerber 死铜** | **`references/pcb-rules.md`** |
+| **EMC 回流路径/跨分割/静地、滤波与去耦布局、3W、过孔换层缝合、载流交叉校核、细间距/立碑、拼板与光学点、USB2.0/Audio/安规丝印补充** | **`references/emc-dfm-rules.md`** |
 | 交付投板前终检 | `references/release-checklist.md` |
 | 官方伴生 Skill 的分层职责、回退与版本边界 | `docs/companion-skills.md` |
 | 显式预览或安装推荐官方伴生 Skill（默认 dry-run） | `scripts/install_companions.py` |

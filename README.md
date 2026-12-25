@@ -139,6 +139,7 @@ For other JLCEDA Pro versions, verify the actual interface with the client's `--
 │   ├── schematic-rules.md
 │   ├── hardware-rules.md
 │   ├── pcb-rules.md
+│   ├── emc-dfm-rules.md                    # EMC 回流/跨分割、滤波/去耦、3W、拼板/光学点与接口补充
 │   ├── api-pitfalls.md
 │   ├── release-checklist.md
 │   └── pcb-drc-cleanup-playbook.md          # DRC 分簇清理/多层 A* 重布/铺铜孤岛修补/收尾流程
