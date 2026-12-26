@@ -27,9 +27,9 @@
      await eda.pcb_PrimitivePolyline.create("", 11, outline, 8, false);
      ```
    - **负 Y 坐标系大坑**：`["R", x0, y0, W, H, 0, R]` 中 `(x0, y0) = (0, 0)` 是**板框左上角**，PCB 坐标 Y 轴向上为正，因此**板框内部所有合法坐标范围是 `x ∈ [0, W]`、`y ∈ [-H, 0]`（Y 坐标全为负数！）**。切勿把器件摆到 `+y` 导致全部飞出板框上方！
-3. **组装工艺前置分支（单面 SMT vs 双面手工焊）**：
-   - 若走**嘉立创经济型 SMT 贴片**：尽量将全部贴片阻容与芯片集中在**顶层单面**（双面 SMT 需开双钢网+二次回流焊，加工费翻倍）；
-   - 若走**手工电烙铁焊接紧凑小板**：可采用“顶层核心芯片与接插件 + 底层贴片阻容”双面高容积率布局，无外壳裸板背面避免放过高易损件或四角预留脚垫位。
+3. **组装工艺前置分支（单面 SMT 优先 vs 双面手工焊）**：
+   - **默认优先顶层单面贴装（Single-Sided Top SMT）**：除非板框面积经 `fullBBox` 核算确实放不下，或用户明确声明“纯手工电烙铁双面焊接极致缩板”，否则**应将全部贴片芯片、晶振及贴片阻容统一布置在顶层 `L1`**（嘉立创经济型 SMT 一旦正反两面都有贴片件，必须开双钢网 + 二次回流焊，贴片加工费直接翻倍！）；
+   - **电源树空间顺向紧邻铁律（严禁南北颠倒长线穿板）**：电源变换器件（保险丝 `F1`、防倒灌二极管、LDO/DC-DC `U2` 及其输入输出储能电容）必须紧邻供电入口（如顶部 `USB1`）顺向摆放在同一端，稳压输出 `+3V3` 直接喂入内电层或主控区——**严禁把 `USB1` 放板最北端、却把 `U2 (AMS1117)` 扔到板最南端**（会导致未稳压的 `+5V` 跨越 `80~100 mm` 纵穿整板，压降与耦合噪声剧增）。
 
 ## 1. 布局、机械结构与特殊功能模块摆放
 
@@ -42,10 +42,10 @@
 - **USB-C 封装自带 Slot Region 禁布区**：部分 Type-C 封装（如 `TYPE-C-31-M-12`）自带 4 个隐藏 Slot Region，不在 `pcb_PrimitivePad.getAll()` 中；约束为 SMD 焊盘 ≥ `0.6 mm`、走线 ≥ `1.1811 mm (≈46.5 mil)`。不要在其下方摆贴片器件或走线，USB 引脚应从焊盘下边缘向下扇出，禁止沿焊盘行横穿。定位方法见 `api-pitfalls.md` #40。
 - **双面翻面镜像与焊盘实测坐标回读铁律（含 `ELLIPSE 1.7` 假宽度陷阱！）**：
   - 器件放到背面（`layer = 2`）时封装发生水平镜像翻转，**严禁靠手算局部偏移去布线**！必须在全部器件 `modify` 落位并 `save()` 后，重新调用 `await eda.pcb_PrimitivePad.getAll()` 回读全板焊盘的真实世界坐标。
-  - **高危数据修正**：① 矩形/长圆贴片焊盘在 `rot % 180 ≈ 90` 时必须对调宽高 `(w, h) = (h0, w0)`；② JLCEDA 中许多圆形通孔焊盘（如 2.54mm 排针）的 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是内部枚举码而非真实宽度！），**解析障碍物时必须加护栏：`if (w0 < 10.0 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63.0)`**，否则布线器会把 `66.9 mil` 圆焊盘当成 `1.7 mil` 细缝直接穿线短路！
-- **晶振（HSE 8MHz / LSE 32.768kHz）高频时钟布局与包地规范**：
-  - 晶振与两颗负载电容必须与 MCU **同在顶层、紧贴 `OSC_IN / OSC_OUT` 引脚**（走线总长 `≤ 8 ~ 10 mm`），走线按“MCU 引脚 → 晶振焊盘 → 外侧负载电容”短直连接，**全程严禁打过孔换层**；
-  - **投影净空与包地环**：晶振本体正下方表层（及背面投影区）严禁穿过任何数字信号或开关电源线；外围用 `GND` 走线 + 每隔 `2~3 mm` 地过孔做 C 形/环形包地屏蔽。
+  - **高危数据修正**：① 矩形/长圆贴片焊盘在 `rot % 180 ≈ 90` 时对调宽高 `(w, h) = (h0, w0)`，**若芯片采用 `45°` 菱形等非正交旋转，严禁仅做宽高对调，必须转换到焊盘局部旋转坐标系求精确几何净距**（直接复用 `scripts/check_pcb_geom.py` 的 `normalize_pad / dist_point_to_pad / dist_seg_to_pad`）；② JLCEDA 中许多圆形通孔焊盘（如 2.54mm 排针）的 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是内部枚举码而非真实宽度！），**解析障碍物时必须加护栏：`if (w0 < 10.0 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63.0)`**，否则布线器会把 `66.9 mil` 圆焊盘当成 `1.7 mil` 细缝直接穿线短路！
+- **晶振（HSE 8MHz / LSE 32.768kHz）高频时钟布局与包地规范（0 过孔同层铁律！）**：
+  - 晶振本体**及两颗负载电容（如 `C14/C15`、`C16/C17`）**必须与 MCU **全部同在顶层 `L1`、紧贴 `OSC_IN / OSC_OUT` 与 `PC14 / PC15` 引脚**（距引脚 `≤ 3 ~ 6 mm`，单根走线总长 `≤ 8 ~ 12 mm`），**严禁把晶振放顶层却把负载电容翻到底层 `L2` 打过孔连接**！走线按“MCU 引脚 → 晶振焊盘 → 外侧负载电容”短直连接，**全程严格 `0` 颗过孔、禁止换层、更禁止丢进通用多层 A* 布线器**；
+  - **投影全净空与包地环**：晶振本体正下方 `L1`（及 `L2 / L16` 投影区）严禁穿过任何其他数字/模拟信号线（如 `BOOT0 / VDDA / GPIO`），并在表层建 `NO_POURS` 或环形 `GND` 包地线 + 每隔 `2~3 mm` 地过孔屏蔽。
 - **DC-DC 开关电源、模拟域（`VDDA / ADC`）与检流开尔文（Kelvin）布局铁律**：
   - **DC-DC 热环路**：输入高频电容 `C_IN`、开关芯片 `VIN/SW/GND`（及续流管）构成的脉冲热环路面积必须最小化并用同层短宽铜连接；`SW` 开关节点铜皮要短小紧凑降辐射，`FB` 反馈走线远离电感与 `SW` 并从输出电容后端取样；非全屏蔽电感下方表层设 `NO_POURS`；
   - **模拟域分区不割地**：磁珠隔离后的 `VDDA` 滤波电容（`100nF + 1µF`）紧贴 MCU `VDDA/VSSA` 脚（`< 2 mm`）；**严禁把整板主 `GND` 平面人为割裂成 `AGND / DGND` 两半**（跨缝走线会导致回流环路暴增），应保持统一完整地平面，仅通过空间分区（模拟传感器靠一侧、数字与功率靠另一侧）防止大电流回流穿过模拟区下方；
@@ -56,12 +56,32 @@
   - **强电（AC 220V）爬电距离与板框开槽（Air Slot）**：继电器强电触点及火零线铜皮距任何低压信号/低压地铜皮净距必须 **`≥ 6.0 ~ 8.0 mm`**；高湿/工业场景在强弱电分界处（如继电器线圈与公共触点之间）用 `pcb_PrimitivePolyline.create('', 11, slotPoly, 8, false)` 在板框层绘制 `1.2 ~ 2.0 mm` 宽闭合圆角铣槽。
 - **调试口（SWD / UART）与测试点规范**：
   - `SWD` 下载口摆在板边易插拔处，建议在 `SWDIO` 与 `SWCLK` 间安排或紧邻 `GND` 引脚抗高频串扰，1 脚采用方形焊盘并配醒目丝印标识；无引出排针的关键电源轨（`+5V / +3V3 / GND`）及串口/复位线预留 `≥ 1.0 mm` 测试点。
-- **模块化分区与就近退耦**：按功能划分区块；每个 IC 的 `100nF` 去耦电容紧贴其 `VCC/GND` 引脚（焊盘中心距 `≤ 2.5 ~ 3.5 mm`）；ESD/TVS 卡在连接器与主芯片之间必经直路。
+- **模块化分区与就近退耦**：详见下方 **§1.1 层次化功能模块布局架构**；每个 IC 的 `100nF` 去耦电容紧贴其对应 `VCC/GND` 引脚（焊盘中心距 `≤ 2.5 ~ 3.5 mm`）；ESD/TVS 卡在连接器与主芯片之间必经直路。
+
+### 1.1 层次化功能模块布局架构（Rooms + Anchor-Satellite + 三档密度自适应）
+
+**严禁把全板所有元器件当成“地位平等的散装积木”在全板空隙里随机塞坐标！** 必须按“先组模块小家庭（`Anchor + Satellites`），再排整板大房间（`Floorplanning`）”两级层次化求解：
+
+1. **原理图分区继承与单向信号流排布（Schematic-to-Room Floorplanning）**：
+   - 直接复用原理图阶段的彩色功能分区归属（① 供电/通信入口与防护、② 电源稳压变换、③ MCU 主控最小系统、④ 总线收发/模拟前端/功率驱动、⑤ 状态指示与引出排针），按 **`板边入口 ➔ 电源变换（紧邻供电口） ➔ 主控中枢 ➔ 板边出口`** 直线或 L 型顺向推进，避免跨区信号来回折返；
+   - **动静与冷热空间隔离**：大电流/强干扰/发热模块（DC-DC 电感、电机 H 桥、继电器、功率 MOS）必须靠近电源入口集中闭环，与高敏安静模块（晶振、精密基准源、SAR/Σ-Δ ADC 前端、无线天线）分居板框两端。
+2. **模块内 `Anchor-and-Satellite`（核心锚点 + 卫星环绕）预组装铁律**：
+   - **先定锚点（`Anchor`），后贴卫星（`Satellite`）**：每个模块以核心芯片或主连接器为局部坐标锚点；其附属阻容、晶振、反馈网络作为卫星，按 **`0° / 90°` 统一朝向成排对齐** 紧贴对应功能引脚预组装成一个紧凑的模块包络（`Macro-Block`），严禁把本模块的卫星阻容扔到其他模块空地里！
+   - **防“机械抱团”误区——MCU 多路去耦电容必须按引脚分边贴嘴放置**：多引脚芯片（如 `LQFP-48/64/100`）四条边上的 `100nF` 去耦电容**严禁为了图面好看集中排成一排放在角落**！必须一对一紧贴各自负责的那组 `VDD/VSS` 引脚嘴边（`≤ 2.5 ~ 3.5 mm`），保证电源电流“先流经电容焊盘、再进芯片引脚”；
+   - **对外通信/电源接口强制“贴边一字直通链（`In-Line Chain`）”**：`USB / RS-485 / CAN / DC 输入` 模块绝不能团在板心，必须严格按 **`板边连接器 ➔ TVS/ESD 浪涌管（第一时间泄放静电雷击） ➔ 终端/偏置/串阻/共模滤波 ➔ 收发器芯片（总线脚朝外对准端子，TX/RX 逻辑脚朝内对准 MCU）`** 贴边单向推进。
+3. **按占板率（`器件总包围盒面积 / 板框可用面积`）自适应三档密度（兼顾好焊大板与极限迷你板）**：
+   - **宽松档（占板率 `< 35%`，开发板/工控底板）**：100% 顶层单面 SMT + 规整矩形模块框 + 模块间留 **`60 ~ 80 mil (1.5 ~ 2.0 mm)`** 宽走线走廊，易查线、好手焊、单面贴片成本最低；
+   - **紧凑档（占板率 `35% ~ 55%`，双排针核心板 / USB 多合一工具小板）**：顶层单面优先 + **L 型凹凸咬合柔性模块簇（`Soft Cluster`）** 消除矩形死角 + 模块走廊压至 **`25 ~ 40 mil`**。**超窄核心板两项标杆实战技巧**（借鉴 WeAct `BlackPill` `20.8 × 52.8 mm` 纯单面核心板）：
+     1. **方形 `LQFP / QFN` 主控 `45°` 菱形旋转居中摆位（可选）**：当左右两侧被 `2 × 20P` 排针夹窄（板宽 `20 ~ 25 mm`）时，将主控旋转 `45°` 菱形摆放可使四边引脚天然斜向对准上下 `USB/SWD` 与左右双排针，每侧立省 `2 ~ 3 mm` 扇出走廊（注意离线碰撞与 DRC 脚本须启用精确旋转焊盘模型）；
+     2. **小板封装尺寸协同**：紧凑窄板在 `≤ 300 ~ 400 mA` 负载下优先选 `SOT-23-5` 低压差 CMOS LDO（如 `ME6211 / RT9013`）+ `0402/0603` MLCC，比 `SOT-223 AMS1117` + 钽电容立省 `> 60%` 稳压区面积；
+   - **极限迷你档（占板率 `> 55%`，如 `< 20 × 25 mm` 拇指板，须经用户确认双面工艺）**：启用 **正反面 3D 垂直模块化（`Vertical Folding`）** + `0402` 无源件——**晶振+负载电容、高速差分 ESD/串阻必须锁死正面同层**；MCU 的 `100nF` 去耦电容可垂直贴在 **MCU 背面肚子正下方**（正对供电脚，1 颗过孔 `1.6 mm` 垂直短连），或将低速稳压/指示灯子模块成组整块背置（正反两面各自依然成区对齐）。若用户要求**极限窄板且必须纯单面贴装**（如 `21 × 51 mm` 邮票孔模组，借鉴 `Raspberry Pi Pico` 官方硬件设计指南），当物理净空确实放不下每脚独立电容时，**允许相邻（间距 `≤ 2 ~ 3 mm`）同压数字 `VDD / IOVDD` 引脚就近共用 1 颗 `100nF`**（核心 `VDDCORE/DVDD` 与模拟 `VDDA` 严禁合并省略），**绝对禁止把塞不下的去耦电容扔到 `> 6 ~ 8 mm` 的远端空地充数**（长引线电感令高频去耦失效，且白占公共走线通道把小板堵死）。
 - **离线碰撞模型**：提取封装 `fullBBox`（`lib_Footprint.getGeometry(fpUuid, libraryUuid).fullBBox`；系统库封装传 `"project"` 会返回 `null`，`libraryUuid` 可用 `lib_Footprint.get(fpUuid)` 取得），经旋转矩阵变换后并入 `Designator` 位号文本包围盒（底层位号 `layer: 4, rotation: 180`），校验：
   - 非边缘连接器距板边 / 露铜环内缘净距 `≥ 18 ~ 25 mil`；
   - 同层任意两器件（含位号丝印）净间距 `≥ 22 ~ 35 mil`（手工焊板留足烙铁头空间）；**必须按器件 `fullBBox` 检查，不能只看焊盘**，否则会出现焊盘不撞但器件外框 `otherClearance` 违规；
   - 底层贴片器件焊盘与全板所有 `layer === 12` 通孔焊盘无交叠。
-- 板边与内电层退让（20H 防露铜短路）：外层铜皮距板边 `≥ 0.4 ~ 0.5 mm (16 ~ 20 mil)`；**内电层（`L15 / L16`，尤其 `L16` 电源平面）距板框或 V-Cut 分板线必须内缩 `≥ 0.8 ~ 1.0 mm (32 ~ 40 mil)`**，防止铣刀锣边或 V-Cut 折板把内层电源铜箔挤压外露造成边缘短路；器件距板边 `≥ 1 mm`；丝印距板边 `≥ 0.3 mm`。
+- 板边与内电层分步独立退让（20H 防露铜短路，**严禁四层共用同一个外层内缩多边形！**）：
+  - 外层（`L1 / L2`）`GND` 铺铜距板边 `d_outer = 0.4 ~ 0.5 mm (16 ~ 20 mil)`；
+  - **内电层（`L15 / L16`，尤其 `L16` 电源平面）必须单独构造内缩更大的多边形 `poly_inner`，距板框或 V-Cut 分板线内缩 `d_inner ≥ 0.8 ~ 1.0 mm (32 ~ 40 mil)`**（严禁偷懒把 `L1` 的 `15.7 mil` `poly` 直接传给 `L15 / L16`，否则锣边或 V-Cut 极易挤压内层 `+3V3` 铜箔外露短路！）；器件距板边 `≥ 1 mm`；丝印距板边 `≥ 0.3 mm`。
 - EMC 回流路径、静地、滤波与去耦布局、模块分区、拼板/光学点与 DFM 补充规则见 `references/emc-dfm-rules.md`。
 - 重启后若底层器件"消失"：先做 `workflow-sop.md` §6 的图层显示恢复。
 
@@ -83,13 +103,14 @@
 | 1 | 严格八方向线段 | 每段 `Δx=0` 或 `Δy=0` 或 `|Δx|=|Δy|`（容差 `< 0.1 mil`） | 杜绝歪斜碎线 |
 | 2 | 单路径拐角 `≥ 135°` | 合并共线相邻段后，每个中间顶点相邻向量夹角 `≥ 134.5°` | 消除 90° 硬直角和 45° 回折尖角 |
 | 3 | 同网络多分支交汇角 `≥ 135°` | 新分支接入同网已有线段，凡交点距焊盘/过孔精确中心 `> 1.5 mil`，新旧线段夹角 `≥ 134.5°` | 防止偏离网格的焊盘中心处两条 `±45°` 分支拼出 90° Y 型缺口、垂直 T 分叉 |
-| 4 | 过孔离贴片焊盘阻焊桥 | `dist(via_center, SMD_rect) - R_via ≥ 8.0 mil` | 保住绿油阻焊桥，防手焊连锡/回流偷锡 |
-| 5 | 异网铜皮安全净距 | 线-盘、线-线、线-孔边缘净距 `≥ 6.5 ~ 7.0 mil`（高于四层板 6.0 mil 常规线） | 保证 DRC 一次 0 间距报错 |
+| 4 | 过孔离贴片焊盘阻焊桥（**严禁无塞孔盘中孔 Via-in-Pad！**） | `dist(via_center, SMD_rect) - R_via ≥ 8.0 mil`（**同网亦绝不豁免！** JLCEDA 原生 DRC 对同网盘中孔不报错，但标准无塞孔工艺下会导致回流焊锡膏顺孔漏空虚焊/立碑，或被板厂加收 ¥100+ 树脂塞孔 VIPPO 费） | 保住绿油阻焊桥，杜绝偷锡虚焊与盘中孔天价工艺费 |
+| 5 | 异网铜皮安全净距与免费过孔孔径底线 | 线-盘、线-线、线-孔边缘净距 `≥ 6.5 ~ 7.0 mil`；常规过孔 **`24/12 mil (0.6/0.3 mm)`**，紧凑处缩外径至 **`20/12 mil (0.5/0.3 mm)`**（**孔径保持 `≥ 12 mil / 0.3 mm` 免嘉立创小孔费**，无特殊高密 BGA 禁用 `16/8 mil`） | 保证 DRC 一次 0 报错且零特殊小孔附加费 |
 
 - **性能**：A* 障碍物网格只对每个焊盘/线段/过孔在其局部膨胀包围盒内光栅化，不要每网络遍历全板网格（38 网络可从 9 分半降到 ~18 秒）。
-- **多层 A* 优先全局状态搜索**：需要跨层时直接用 `(格点, 层)` 状态搜索，允许在任意合法格点换层，不要先手工猜过孔坐标；需要多端整网或单焊盘接回时用 `scripts/pcb_multilayer_router.py`（见 `pcb-drc-cleanup-playbook.md` §3–§4）。
-- **网格量化与间距**：`5 mil` 网格 + `6.5 mil` 名义净距会因网格量化和对角切角残留 `0 ~ 4 mil` 的 DRC 间距违规。较稳妥的流程是：先用 `5 mil` 网格完成拓扑布线，再用 EDA DRC 找真实违规并局部重布或提高网格精度；`3 mil` 网格更准但 A* 明显更慢且更容易因过孔/焊盘障碍失败。
-- **离线检查阈值分工**：`check_pcb_geom.py` 默认 `--clearance 6.5` 是防网格量化的安全余量；`pcb_offline_drc.py` 默认 `6.0` 是贴近 JLC `0.152 mm ≈ 5.984 mil` 的 DRC-lite 回归基线；布线器默认 `6.5`。不要混用阈值做前后对比，最终以 EDA DRC 为准。
+- **两级路由器与网格分工**：
+  - 实际跨层、多端整网与单焊盘局部接回统一使用 **`scripts/pcb_multilayer_router.py`（默认 `2 mil` 精细网格 + 按行窄带栅格化，单网 `<1s`，内置晶振/差分/细电源保护网拦截、纯 `135°` 角度约束与 `≥8.0 mil` 避盘中孔）**，详见 `pcb-drc-cleanup-playbook.md` §3–§4；
+  - `scripts/pcb_astar_router_template.py` 仅为 `5 mil` 网格单层双焊盘最小教学骨架（若自写 `5 mil` 粗网格脚本需配合 `6.5 mil` 余量防对角量化擦边）。
+- **离线检查与终检阈值分工（消除 `6.5` vs `6.0 mil` 死锁）**：布线器与规划期离线预检默认用 `--clearance 6.5` 预留网格量化余量；`pcb_offline_drc.py` 与阶段 7 终检签收运行 `check_pcb_geom.py --clearance 6.0` 对齐嘉立创多层板 `0.152 mm ≈ 5.984 mil` 工艺线——**异网铜皮间距最终以 EDA 原生 DRC 为准，而原生 DRC 不查的直角/锐角/盘中孔/免费孔径/环宽/内层 `20H` 以 `check_pcb_geom.py` `0` 违规为硬门禁**。
 - **侧边总线优先固定通道**：1×20P 排针类 GPIO 总线用固定通道（约 `16 mil` 间距、贴近排针并给 MCU 侧留出过孔区）比完全依赖 A* 稳定；顶层总线可直接从 MCU 顶层 SMD 焊盘出线，底层总线必须经合法过孔连接，不能直接在底层从顶层焊盘坐标起线；总线走廊内不要放 LED/按键等器件，底层电容不要放在扇出过孔正下方。通用单层 A* 骨架见 `scripts/pcb_astar_router_template.py`（仅同层双焊盘，不含过孔/DRC）。
 - **焊盘中心 45° 倒角入网（Chamfer Entry）**：SMD 焊盘中心 `(px,py)` 不在 5 mil 网格点 `(tx,ty)` 时，构造 `[(px,py), (px±(|dx|-|dy|), py), (tx,ty)]` 两段正交+45° 倒角接入，末端方向向量传入 A* 初始 `prev_dir`，保证首步呈 `135°/180°`。
 - **细间距多脚芯片（`LQFP-48/64/100`、`QFN`，`0.5 mm = 19.685 mil` 脚距）扇出规范**：
@@ -103,10 +124,10 @@
   - `L1 (Top)`：核心芯片、接口器件、高速紧耦合差分线、短信号线 + GND 辅铜；
   - `L15 (Inner 1)`：**100% 完整无割裂的整板 GND 主参考平面**，严禁在 L15 走信号线割裂；
   - `L16 (Inner 2)`：**分区电源平面（`+3V3`、`+5V`）+ 低优先级 GND 平衡铜**；
-  - `L2 (Bottom)`：阻容/次要芯片与短信号线 + GND 辅铜。
-- **L16 走信号的条件**：少量长距离、低优先级 GPIO 可放 L16，但会切开电源铺铜；必须在剩余区域补铺 `+3V3` 并在验收时检查电源连通和铜皮孤岛，关键 USB、晶振、复位和电源线留在表层。**L16 不是白板**：横穿电源平面“颈部”会直接切断 +3V3 平面并产生新飞线；每次往内电层布线后必须重跑 ratlines，出现新飞线优先补缝合过孔恢复平面，而不是直接回退。
-- **USB 2.0 差分（90 Ω ± 10%）**：7628 叠层外层距内层介质 `h = 8.283 mil`、`εr = 4.4`、外层铜厚 `1.378 mil` 时，`Z_diff ≈ 2 Z0 (1 - 0.48 e^(-0.96 s/h))`。必须同层紧耦合平行：**`w = 11 mil, s = 6.5 mil`**（中心距 17.5 mil，≈ 89.2 Ω）；不要拉开几十 mil（会退化到 ~118 Ω）。差分走廊上方放 `NO_POURS`（`ruleType: [7]`）禁铺区，严禁表层地铜挤入两线之间。
-- **TVS 浪涌路径**：外部接口（USB1、RS-485 A/B、CANH/CANL、12V/24V 端子）进线后**先直线穿过 TVS 焊盘，再到后级芯片**；TVS 地脚就近宽短线 + 双过孔直通主地平面，避免长 T 型桩线。
+  - `L2 (Bottom)`：信号走线 + GND 辅铜（默认不放贴片器件以省双面 SMT 费用；仅在经批准的紧凑/双面手工焊方案中放置背面垂直去耦或成组低速阻容）。
+- **L16 走信号的严格配额红线**：`L16` 本职是整板/分区电源平面（`+3V3 / +5V` + `GND` 平衡铜），**仅允许极少数（`≤ 3 ~ 5` 条）确实无法在表层绕通的低速普通 GPIO 做短距离借道**——**严禁把 10~20 条信号线（更严禁把 `USB PA11/PA12`、`+5V` 细线、`NRST`）大批塞进 `L16` 把 `+3V3` 电源平面切成碎片**，再反过来在表层用 `8~10 mil` 细线到处飞桥接通 `+3V3`！
+- **USB 2.0 差分（90 Ω ± 10%）**：7628 叠层外层距内层介质 `h = 8.283 mil`、`εr = 4.4`、外层铜厚 `1.378 mil` 时，`Z_diff ≈ 2 Z0 (1 - 0.48 e^(-0.96 s/h))`。必须**将 USB 连接器、流经式 ESD/TVS、差分串阻与主控芯片同放顶层 `L1`**（示例：`USB1 → D1 → R7/R8 → U1`，两颗差分串阻并排紧邻间距 `≤ 35~45 mil`），全程同层对称紧耦合平行：**`w = 11 mil, s = 6.5 mil`**（中心距 17.5 mil，≈ 89.2 Ω，**两线过孔数必须严格相等且最好 `0` 过孔，严禁出现 `D+` 打 5 颗孔、`D-` 打 1 颗孔或穿入 `L16` 电源层！**）；差分走廊上方必须放 `NO_POURS`（`ruleType: [7]`）禁铺区，严禁表层地铜挤入两线之间。
+- **TVS 浪涌路径**：外部连接器（如 USB、RS-485 A/B、CANH/CANL、12V/24V 电源端子）进线后**先直线穿过 TVS 焊盘，再到后级芯片**；TVS 地脚就近宽短线 + 双过孔直通主地平面，避免长 T 型桩线。
 - **回流路径/跨分割/静地/20H 补充见 `references/emc-dfm-rules.md` §1–§2。**
 
 ### 3.2 双面板（2-Layer PCB，板厚 1.6 mm）低速嵌入式专属参考面与布线规范
@@ -133,41 +154,36 @@
 - `L5`（Top Solder Mask）/ `L6`（Bottom Solder Mask）用线宽 `W_mask`（如 `1.8 mm = 70.866 mil`）闭合圆角 `Polyline` 画阻焊开窗，中心线内缩 `d_center = d_cu + W_mask/2`，**中心线圆角必须取 `R_ring = R_board - d_center`**（如 27.559 mil），才能让开窗外缘与铜皮外缘 100% 同心、不露基材也不留绿油细丝；
 - 沿中心线每隔 `4.5 ~ 5 mm` 对称排布 **外径 `0.6 mm` / 孔径 `0.3 mm`（24/12 mil）** GND 缝合过孔（顶/底层 + 通到 L15）。
 
-## 6. 泪滴（Teardrop）
+## 6. 泪滴（Teardrop）：三条路径按版本与场景择一执行
 
-- V4.1.128 / V4.1.140 均未开放原生泪滴 API，只在 GUI【工具 → 泪滴】生成（`getGerberFile` 图层枚举有 `"TearDrop"` 导出开关）。
-- 标准勾选：
-  - 左侧：`新增` + `全部` + **`圆弧`**，**不勾选 `生成泪滴时忽略DRC`**（自动避让防挤出间距错误）；
-  - 右侧：**仅勾选 `圆形焊盘/过孔`（75% / 35%）**，矩形/长圆形/多边形焊盘、走线、T 形连接全部不勾选——自动跳过所有 0603/SOT/SOIC 贴片小焊盘，防止立碑和细间距连锡。
-- 应用后收尾闭环：
-
-```js
-const targetLayers = 4; // 按实际板卡填 2 或 4
-const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
-const targetCfg = targetLayers === 4
-  ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-  : cfgs.find(c => /2\s*Layers|Single.*Double/i.test(c.name));
-if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，请先在客户端确认规则名称`);
-await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config);
-await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
-await eda.pcb_Document.save();
-const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true }); // totalCount === 0
-// 然后重新导出 Gerber.zip
-```
-
-- 纯代码等效方案（`scripts/add_teardrops.py`，无原生 API 时使用）：
-  - **原理**：从 `export_pcb_snapshot.py` 的快照中筛选圆形过孔与圆形通孔焊盘，对每条接到圆心的同网络外层走线，用「焊盘圆 + 走线端截面」的凸包生成同网络实心 `pcb_PrimitiveFill`（直线切线泪滴，与原生弧形泪滴物理等效，轮廓略有差异）。
-  - **两步执行**（写前自动在 `backup/` 备份原 `.eprj2`，随后原地修改）：
-    ```powershell
-    python scripts/export_pcb_snapshot.py <project.eprj2> --output tmp/pcb_snapshot.json
-    python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json
-    python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <project.eprj2>
-    # 回退本次创建的填充
-    python scripts/add_teardrops.py remove tmp/teardrop_plan.created.json --session <sessionId>
-    ```
-  - **安全门**：强制 `HALF_OFFLINE`；基线 DRC 必须为 0（仅 `--allow-existing-drc` 放行）；写入后在独立 `invoke` 复检 DRC，新增违规时按 DRC 中 `Fill Region` 的图元 ID 只剔除违规泪滴，仍不通过则全量回滚。
-  - **参数**：`--layers 1,2`（默认外层）、`--length-factor 0.75`（超出焊盘半径的锥度长度 = 0.75 × 焊盘直径）、`--clearance 6.5` mil（矩形/椭圆障碍按外接圆保守净距检查）。只处理圆形过孔/圆形通孔焊盘，不处理矩形、长圆形焊盘与 T 形连接，避免贴片小焊盘立碑。
-  - **限制**：填充泪滴是独立图元，不是真正弧线；改动走线或重铺后需先 `remove` 再重新 `plan`/`apply`。Gerber 死铜扫描仍按是否加泪滴决定是否传 `--expect-teardrops`。
+1. **路径 A（未来版本开放官方原生泪滴 API 时 —— 首选）**：
+   - `V4.1.128 / V4.1.140` 暂未开放原生泪滴创建 API（仅 `getGerberFile` 图层枚举含 `"TearDrop"` 导出开关）；
+   - 若升级客户端后通过 `scripts/probe_eda_api.js`（`nativeTeardropApis` 字段）或 `lceda-pro doc api` 核实官方已提供可用的原生泪滴生成/移除 API，**直接调用官方原生 API（圆弧、仅圆形焊盘/过孔、开启 DRC 避让），不再使用下方 `Fill` 兜底脚本**。
+2. **路径 B（当前无原生 API 版本的全自动 CLI 流程 —— `scripts/add_teardrops.py`）**：
+   - **原理**：筛选圆形过孔与圆形通孔焊盘，对接入圆心的同网络外层走线按「焊盘圆 + 走线端截面」凸包生成同网络实心 `pcb_PrimitiveFill`（直线切线泪滴，在导出 Gerber RS-274X 中与原生泪滴同为 `%LPD*% G36..G37` 实心铜皮，制版物理等效；自动跳过全部矩形/长圆贴片焊盘防立碑）。
+   - **标准执行与回退**（写前自动备份 `.eprj2` 到 `backup/`，原地修改，独立 `invoke` 复检 DRC 并自动剔除个别违规 Fill 或回滚）：
+     ```powershell
+     python scripts/export_pcb_snapshot.py <project.eprj2> --output tmp/pcb_snapshot.json
+     python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json
+     python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <project.eprj2>
+     # 后续如需改线，必须先回退静态泪滴 Fill：
+     python scripts/add_teardrops.py remove tmp/teardrop_plan.created.json --session <sessionId>
+     ```
+3. **路径 C（当前无原生 API 版本的用户 GUI 交互协助）**：
+   - 用户在【工具 → 泪滴】勾选：`新增` + `全部` + `圆弧`，**不勾选 `生成泪滴时忽略DRC`**，右侧**仅勾选 `圆形焊盘/过孔`（`75% / 35%`）**；
+   - 点击应用后由 Agent 执行收尾重铺与 DRC 复检，再重导 `Gerber.zip`：
+     ```js
+     const targetLayers = 4; // 按实际板卡填 2 或 4
+     const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
+     const targetCfg = targetLayers === 4
+       ? cfgs.find(c => /Multiple Layers/i.test(c.name))
+       : cfgs.find(c => /2\s*Layers|Single.*Double|Double/i.test(c.name));
+     if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置`);
+     await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config);
+     await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+     await eda.pcb_Document.save();
+     const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true }); // totalCount === 0
+     ```
 
 ## 7. Gerber 死铜反解析与跨层唤醒
 
@@ -178,7 +194,7 @@ const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true }); // totalCo
      - 死胡同铜须 → 在对应层包围盒 `pcb_PrimitiveRegion.create(layer, poly, [7], name, 8, false)` 加禁铺区清除；
      - 需保留的局部 GND 铜块 → 在远端自动计算满足安全间距的第 2 颗 **外径 24 / 孔径 12 mil** GND 缝合过孔，实现 `100%` 覆铜块 `≥ 2` 颗过孔双点缝合。
   3. **跨层唤醒**：通孔贯穿全层，给顶层单孔铜块补第 2 颗 GND 过孔时，底层原本因 0 过孔被隐藏的走线夹缝会被"唤醒"灌出新的单孔碎铜。闭环：补孔 → `rebuildAllCopperRegions()` → 重新导出 Gerber 复扫 → 背面碎缝补 `NO_POURS` → 再重铺复扫（两轮迭代）。
-- **泪滴误报（默认关闭过滤，按需显式开启）**：圆弧泪滴会让 GTL/GBL 的 G36 块暴增（每个过孔/圆通孔一个 300~700 mil² 包络）。为避免在未加泪滴的板子上掩盖真实的 300~800 mil² 单孔碎铜，`scripts/check_gerber_g36.py` **默认关闭泪滴过滤**；仅在已执行 GUI 泪滴后显式传入 **`--expect-teardrops`** 才开启。开启后按焊盘真实外半径 `max(w,h)/2 + 6 mil`（过孔 `R_via + 2 mil`）判定接触，并要求多边形全部顶点紧贴该同网焊盘/过孔（`≤ r + max(30, 1.25r)`），将紧贴小块归类为 `Teardrop Fillet` 单独统计，防止狭长碎铜舌被误过滤；通孔焊盘外半径约 `31.5 ~ 33.5 mil`。
+- **泪滴包络识别（默认关闭，已加泪滴时统一传 `--expect-teardrops`）**：无论是 GUI 圆弧泪滴（`300~800 mil²` 月牙包络）还是 `scripts/add_teardrops.py` 凸包 `Fill` 泪滴（过孔约 `230~900 mil²`、圆形通孔焊盘约 `3200~4800 mil²`），都会在 `GTL/GBL` 中导出为独立 `G36` 多边形。`scripts/check_gerber_g36.py` 默认关闭过滤以严查未加泪滴板上的小碎铜；**凡已执行阶段 8 泪滴（路径 A/B/C 任一种），均显式传入 `--expect-teardrops`**，检查器会按所接触圆形过孔/通孔焊盘的真实半径动态缩放允许包络半径与面积上限，精准归类 `Teardrop Fillet` 而不漏放狭长单孔铜舌。
 
 ## 8. 双面功能丝印与视觉终检
 

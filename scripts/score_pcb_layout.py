@@ -8,20 +8,31 @@ Usage:
     python scripts/score_pcb_layout.py <pcb_snapshot.json> [--json] [--fail-under 60]
 """
 import argparse
+from collections import defaultdict
 import json
 import math
+import os
 import re
 import sys
 from statistics import median
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
 try:
-    from check_pcb_geom import check_pcb_geometry
+    from check_pcb_geom import check_pcb_geometry, select_board_bbox
 except ImportError:
     check_pcb_geometry = None
+    select_board_bbox = None
 
 POWER_NET_RE = re.compile(
-    r"(?i)(gnd|vss|vcc|vdd|vbus|vbat|vin|vout|power|(?:\+|-)?\d+(?:\.\d+)?v\d*)"
+    r"(?i)^([apds]?gnd\d*|gnd_[a-z0-9_]+|[a-z0-9_]+_gnd|vss[a-z0-9_]*|vcc[a-z0-9_]*|vdd[a-z0-9_]*|"
+    r"vbus\d*|vbat|vref[+\-a-z0-9_]*|vin|vout|vsys|avdd|dvdd|power|[+\-]?\d+([._]\d+)?v\d*[a-z]*)$"
 )
+CRYSTAL_DES_RE = re.compile(r"(?i)^(y|xtal)\d+$|^x\d+$")
+ANCHOR_DES_RE = re.compile(r"(?i)^(u|ic|usb|j|cn|h|p|k|q|m|sw|bt)\d+$")
+SATELLITE_DES_RE = re.compile(r"(?i)^(c|r|l|fb|d|f|led|tvs|rv)\d+$")
 
 
 def to_float(value, default=0.0):
@@ -58,6 +69,10 @@ def aligned_count(points, tolerance=5.0):
             and (
                 abs(point[0] - other[0]) <= tolerance
                 or abs(point[1] - other[1]) <= tolerance
+                or (
+                    math.hypot(point[0] - other[0], point[1] - other[1]) <= 140.0
+                    and abs(abs(point[0] - other[0]) - abs(point[1] - other[1])) <= tolerance
+                )
             )
             for other_index, other in enumerate(points)
         ):
@@ -65,41 +80,23 @@ def aligned_count(points, tolerance=5.0):
     return count
 
 
-def outline_points(outline):
-    points = []
-    for item in outline or []:
-        polygon = item.get("polygon") if isinstance(item, dict) else None
-        if not isinstance(polygon, list):
-            continue
-        if all(
-            isinstance(point, (list, tuple))
-            and len(point) >= 2
-            and isinstance(point[0], (int, float))
-            and isinstance(point[1], (int, float))
-            for point in polygon
-        ):
-            points.extend((float(point[0]), float(point[1])) for point in polygon)
-            continue
-        numbers = [
-            float(value)
-            for value in polygon
-            if isinstance(value, (int, float))
-        ]
-        points.extend(
-            (numbers[index], numbers[index + 1])
-            for index in range(0, len(numbers) - 1, 2)
-        )
-    return points
-
-
 def board_bbox(snapshot):
-    points = outline_points(snapshot.get("outline", []))
-    if not points:
-        points = [
-            (to_float(pad.get("x")), to_float(pad.get("y")))
-            for pad in snapshot.get("pads", [])
-            if "x" in pad and "y" in pad
-        ]
+    if select_board_bbox is not None:
+        bb = select_board_bbox(snapshot.get("outline", []))
+        if bb is not None:
+            return {
+                "min_x": round(bb[0], 2),
+                "min_y": round(bb[1], 2),
+                "max_x": round(bb[2], 2),
+                "max_y": round(bb[3], 2),
+                "width": round(bb[2] - bb[0], 2),
+                "height": round(bb[3] - bb[1], 2),
+            }
+    points = [
+        (to_float(pad.get("x")), to_float(pad.get("y")))
+        for pad in snapshot.get("pads", [])
+        if "x" in pad and "y" in pad
+    ]
     if not points:
         return None
     xs = [point[0] for point in points]
@@ -115,21 +112,136 @@ def board_bbox(snapshot):
 
 
 def net_lengths(snapshot):
-    lengths = {}
+    meta_lengths = {}
     for net in snapshot.get("nets", []):
         name = str(net.get("net", "")).strip()
         if name:
-            lengths[name] = to_float(net.get("length"))
+            meta_lengths[name] = to_float(net.get("length"))
+    track_sums = defaultdict(float)
     for track in snapshot.get("tracks", []):
         name = str(track.get("net", "")).strip()
         if not name:
             continue
-        length = math.hypot(
+        track_sums[name] += math.hypot(
             to_float(track.get("x2")) - to_float(track.get("x1")),
             to_float(track.get("y2")) - to_float(track.get("y1")),
         )
-        lengths[name] = max(lengths.get(name, 0.0), length)
-    return lengths
+    all_names = set(meta_lengths) | set(track_sums)
+    return {name: max(meta_lengths.get(name, 0.0), track_sums.get(name, 0.0)) for name in all_names}
+
+
+def analyze_modular_cohesion(components, pads):
+    """Evaluate Anchor-Satellite proximity, crystal same-layer rule, and side counts."""
+    comp_by_des = {}
+    pad_to_des = {}
+    for c in components:
+        des = str(c.get("designator", "")).strip()
+        if not des or "x" not in c or "y" not in c:
+            continue
+        layer = int(c.get("layer", 1) or 1)
+        comp_by_des[des] = {
+            "des": des,
+            "x": to_float(c["x"]),
+            "y": to_float(c["y"]),
+            "layer": layer,
+            "id": str(c.get("id", "")),
+        }
+        for pid in c.get("pad_ids", []) or []:
+            pad_to_des[str(pid)] = des
+
+    if not pad_to_des:
+        for p in pads:
+            pid = str(p.get("id", ""))
+            for des, info in comp_by_des.items():
+                if info["id"] and pid.startswith(info["id"]):
+                    pad_to_des[pid] = des
+                    break
+
+    comp_nets = defaultdict(set)
+    net_comps = defaultdict(set)
+    for p in pads:
+        des = str(p.get("d") or pad_to_des.get(str(p.get("id", "")), "")).strip()
+        net = str(p.get("net", "")).strip()
+        if des and des in comp_by_des and net:
+            comp_nets[des].add(net)
+            net_comps[net].add(des)
+
+    top_count = sum(1 for c in comp_by_des.values() if c["layer"] == 1)
+    bot_count = sum(1 for c in comp_by_des.values() if c["layer"] == 2)
+
+    crystal_layer_mismatches = 0
+    crystal_far_count = 0
+    for des, info in comp_by_des.items():
+        if not CRYSTAL_DES_RE.match(des):
+            continue
+        clk_nets = [n for n in comp_nets.get(des, ()) if not POWER_NET_RE.match(n)]
+        neighbor_mcus = [
+            comp_by_des[od]
+            for n in clk_nets
+            for od in net_comps.get(n, ())
+            if od != des and re.match(r"(?i)^(u|ic)\d+$", od)
+        ]
+        load_caps = [
+            comp_by_des[od]
+            for n in clk_nets
+            for od in net_comps.get(n, ())
+            if od != des and re.match(r"(?i)^(c|r)\d+$", od)
+        ]
+        for mcu in neighbor_mcus:
+            if mcu["layer"] != info["layer"]:
+                crystal_layer_mismatches += 1
+            if math.hypot(mcu["x"] - info["x"], mcu["y"] - info["y"]) > 450.0:
+                crystal_far_count += 1
+        for cap in load_caps:
+            if cap["layer"] != info["layer"]:
+                crystal_layer_mismatches += 1
+
+    anchors = {des: info for des, info in comp_by_des.items() if ANCHOR_DES_RE.match(des)}
+    sat_distances = []
+    scattered_satellites = []
+    for des, info in comp_by_des.items():
+        if not SATELLITE_DES_RE.match(des) or not anchors:
+            continue
+        nets_of_sat = comp_nets.get(des, set())
+        if not nets_of_sat:
+            continue
+        sig_nets = [n for n in nets_of_sat if not POWER_NET_RE.match(n)]
+        cand_anchors = {
+            od for n in sig_nets for od in net_comps.get(n, ()) if od in anchors and od != des
+        }
+        if not cand_anchors:
+            cand_anchors = {
+                od for n in nets_of_sat for od in net_comps.get(n, ()) if od in anchors and od != des
+            }
+        if not cand_anchors:
+            continue
+        # 3D vertical folding (opposite side directly under IC) adds ~63 mil (1.6 mm) z-thickness
+        best_d = min(
+            math.hypot(anchors[ad]["x"] - info["x"], anchors[ad]["y"] - info["y"])
+            + (0.0 if anchors[ad]["layer"] == info["layer"] else 63.0)
+            for ad in cand_anchors
+        )
+        sat_distances.append(best_d)
+        if best_d > 650.0:
+            scattered_satellites.append(des)
+
+    if len(sat_distances) >= 3:
+        cohesive_ratio = sum(1 for d in sat_distances if d <= 650.0) / len(sat_distances)
+        crystal_penalty = min(0.5, 0.15 * crystal_layer_mismatches + 0.10 * crystal_far_count)
+        cohesion_score = max(0.0, cohesive_ratio - crystal_penalty)
+    else:
+        cohesion_score = 1.0
+
+    return {
+        "top_components": top_count,
+        "bottom_components": bot_count,
+        "satellite_count": len(sat_distances),
+        "median_satellite_to_anchor_mil": round(median(sat_distances), 2) if sat_distances else None,
+        "scattered_satellites": sorted(scattered_satellites),
+        "crystal_layer_mismatches": crystal_layer_mismatches,
+        "crystal_far_count": crystal_far_count,
+        "cohesion_score": cohesion_score,
+    }
 
 
 def score_layout(snapshot):
@@ -142,11 +254,20 @@ def score_layout(snapshot):
     if not all(isinstance(value, list) for value in (components, pads, tracks, vias, nets, outline)):
         raise ValueError("snapshot fields must be lists")
 
-    points = [point for point in (point_list(c) for c in components) if point]
-    distances = nearest_distances(points)
-    crowded = sum(1 for distance in distances if distance < 30.0)
-    aligned = aligned_count(points)
+    points_by_layer = defaultdict(list)
+    for c in components:
+        pt = point_list(c)
+        if pt is not None:
+            points_by_layer[int(c.get("layer", 1) or 1)].append(pt)
+    distances = []
+    aligned = 0
+    for l_pts in points_by_layer.values():
+        distances.extend(nearest_distances(l_pts))
+        aligned += aligned_count(l_pts)
+    # 24 mil allows clean 0402 arrays while separating L1 vs L2 for 3D vertical folding
+    crowded = sum(1 for distance in distances if distance < 24.0)
     bbox = board_bbox(snapshot)
+    modular = analyze_modular_cohesion(components, pads)
 
     lengths = net_lengths(snapshot)
     named_nets = sorted(lengths)
@@ -164,12 +285,14 @@ def score_layout(snapshot):
     spacing_score = (
         1.0 - crowded / component_count if component_count else 0.0
     )
+    cohesion_score = modular["cohesion_score"]
     via_score = min(1.0, len(vias) / max(1.0, component_count * 0.5))
     outline_score = 1.0 if outline else 0.0
     base_score = 100.0 * (
-        0.40 * completion_score
-        + 0.20 * alignment_score
-        + 0.20 * spacing_score
+        0.35 * completion_score
+        + 0.15 * alignment_score
+        + 0.15 * spacing_score
+        + 0.15 * cohesion_score
         + 0.10 * via_score
         + 0.10 * outline_score
     )
@@ -199,20 +322,27 @@ def score_layout(snapshot):
         findings.append(f"CROWDED_COMPONENTS={crowded}")
     if component_count and alignment_score < 0.5:
         findings.append("LOW_COMPONENT_ALIGNMENT")
+    if modular["crystal_layer_mismatches"]:
+        findings.append(f"CRYSTAL_OPPOSITE_LAYER={modular['crystal_layer_mismatches']}")
+    if modular["crystal_far_count"]:
+        findings.append(f"CRYSTAL_TOO_FAR={modular['crystal_far_count']}")
+    if modular["scattered_satellites"]:
+        findings.append(f"SCATTERED_SATELLITES={len(modular['scattered_satellites'])}({','.join(modular['scattered_satellites'][:6])})")
     if geometry_errors:
         findings.append(f"GEOMETRY_ERRORS={geometry_errors}")
 
     return {
         "kind": "heuristic-layout-score",
-        "version": 1,
+        "version": 2,
         "score": round(score, 2),
         "base_score": round(base_score, 2),
         "geometry_factor": round(geometry_factor, 4),
         "grade": "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 55 else "D",
         "score_basis": {
-            "completion": round(0.40 * completion_score * 100, 2),
-            "alignment": round(0.20 * alignment_score * 100, 2),
-            "spacing": round(0.20 * spacing_score * 100, 2),
+            "completion": round(0.35 * completion_score * 100, 2),
+            "alignment": round(0.15 * alignment_score * 100, 2),
+            "spacing": round(0.15 * spacing_score * 100, 2),
+            "modular_cohesion": round(0.15 * cohesion_score * 100, 2),
             "via_density": round(0.10 * via_score * 100, 2),
             "outline": round(0.10 * outline_score * 100, 2),
         },
@@ -223,6 +353,8 @@ def score_layout(snapshot):
         },
         "metrics": {
             "components": component_count,
+            "top_components": modular["top_components"],
+            "bottom_components": modular["bottom_components"],
             "pads": len(pads),
             "tracks": len(tracks),
             "vias": len(vias),
@@ -232,6 +364,9 @@ def score_layout(snapshot):
             "routed_nets": len(routed_nets),
             "unrouted_nets": len(unrouted_nets),
             "median_nearest_component_mil": round(median(distances), 2) if distances else None,
+            "median_satellite_to_anchor_mil": modular["median_satellite_to_anchor_mil"],
+            "scattered_satellites": modular["scattered_satellites"],
+            "crystal_layer_mismatches": modular["crystal_layer_mismatches"],
             "crowded_components": crowded,
             "aligned_components": aligned,
             "board_bbox": bbox,

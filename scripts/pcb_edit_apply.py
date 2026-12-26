@@ -36,6 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcb_offline_drc
+import check_pcb_geom
 
 
 def snap_routes(snapshot):
@@ -121,8 +122,14 @@ def main():
     ap.add_argument("--pcb-uuid", default=None, help="target PCB document UUID (defaults to snapshot board.uuid)")
     ap.add_argument("--replace-nets", default="", help="comma-separated nets to rip up before adding plan geometry")
     ap.add_argument("--clearance", type=float, default=6.0)
+    ap.add_argument("--via-smd-min", type=float, default=8.0, help="min via-to-SMD solder-mask bridge in mil (default: 8.0)")
+    ap.add_argument("--via-drill-min", type=float, default=None, help="min via drill diameter in mil (default: 11.8 ≈ 0.30mm; 0 disables)")
+    ap.add_argument("--via-annular-min", type=float, default=None, help="min via (outer - drill) in mil (default: 7.8 ≈ 0.20mm)")
+    ap.add_argument("--pour-20h-min", type=float, default=check_pcb_geom.POUR_20H_MIN_MIL, help="min inner-layer pour pullback in mil (default: 31.4 ≈ 0.80mm)")
+    ap.add_argument("--allow-micro-via", action="store_true", help="allow <0.30mm paid micro-vias (also auto-enabled if plan has allow_micro_via=true)")
     ap.add_argument("--tol", type=float, default=0.6)
     ap.add_argument("--no-check", action="store_true")
+    ap.add_argument("--allow-regressions", action="store_true", help="write --out-js even if new DRC or geometry errors are introduced")
     a = ap.parse_args()
 
     snap = json.load(open(a.snapshot, encoding="utf-8"))
@@ -166,7 +173,7 @@ def main():
         lines.append(t)
     for e in add_vias:
         v = dict(id="NEWV", net=e["net"], x=e["x"], y=e["y"],
-                 outer_dia=e.get("dia", 16.0), drill_dia=e.get("hole", 8.0))
+                 outer_dia=e.get("dia", 24.0), drill_dia=e.get("hole", 12.0))
         vias.append(v)
 
     for w in warns:
@@ -182,11 +189,68 @@ def main():
         before = pcb_offline_drc.check(snap, a.clearance)
         after = pcb_offline_drc.check(new_snap, a.clearance)
         sb, sa = {key(v) for v in before}, {key(v) for v in after}
-        print("offline violations: before=%d after=%d resolved=%d introduced=%d" % (len(before), len(after), len(sb - sa), len(sa - sb)))
+        intro_drc = sorted(sa - sb)
+        print("offline violations: before=%d after=%d resolved=%d introduced=%d" % (len(before), len(after), len(sb - sa), len(intro_drc)))
         for k in sorted(sb - sa):
             print("  -", k)
-        for k in sorted(sa - sb):
+        for k in intro_drc:
             print("  +", k)
+
+        allow_micro = a.allow_micro_via or bool(edits.get("allow_micro_via"))
+        eff_drill_min = (0.0 if allow_micro else check_pcb_geom.VIA_DRILL_MIN_MIL) if a.via_drill_min is None else a.via_drill_min
+        eff_annular_min = (4.0 if allow_micro else check_pcb_geom.VIA_ANNULAR_DIFF_MIN_MIL) if a.via_annular_min is None else a.via_annular_min
+        g_before = check_pcb_geom.check_pcb_geometry(
+            snap,
+            via_smd_min=a.via_smd_min,
+            min_clearance=max(a.clearance, 6.0),
+            pour_20h_min=a.pour_20h_min,
+            via_drill_min=eff_drill_min,
+            via_annular_min=eff_annular_min,
+        )
+        g_after = check_pcb_geom.check_pcb_geometry(
+            new_snap,
+            via_smd_min=a.via_smd_min,
+            min_clearance=max(a.clearance, 6.0),
+            pour_20h_min=a.pour_20h_min,
+            via_drill_min=eff_drill_min,
+            via_annular_min=eff_annular_min,
+        )
+        sb_g, sa_g = g_before["summary"], g_after["summary"]
+        print(
+            "geom check: before=%d (90deg=%d acute=%d non_oct=%d via_smd=%d drill=%d ann=%d clr=%d pour20h=%d) -> "
+            "after=%d (90deg=%d acute=%d non_oct=%d via_smd=%d drill=%d ann=%d clr=%d pour20h=%d)"
+            % (
+                sb_g["total_errors"], sb_g["right_angles_85_95"], sb_g["acute_angles_lt_85"],
+                sb_g["non_oct"], sb_g["via_smd_violations"], sb_g["via_drill_violations"],
+                sb_g["via_annular_violations"], sb_g["clearance_violations"], sb_g["pour_20h_violations"],
+                sa_g["total_errors"], sa_g["right_angles_85_95"], sa_g["acute_angles_lt_85"],
+                sa_g["non_oct"], sa_g["via_smd_violations"], sa_g["via_drill_violations"],
+                sa_g["via_annular_violations"], sa_g["clearance_violations"], sa_g["pour_20h_violations"],
+            )
+        )
+        geom_keys = (
+            "total_errors",
+            "non_oct",
+            "right_angles_85_95",
+            "acute_angles_lt_85",
+            "other_angles_lt_135",
+            "via_smd_violations",
+            "via_drill_violations",
+            "via_annular_violations",
+            "clearance_violations",
+            "pour_20h_violations",
+        )
+        before_err_set = set(g_before["errors"])
+        new_geom_errs = [ge for ge in g_after["errors"] if ge not in before_err_set]
+        geom_regressed = any(sa_g.get(k, 0) > sb_g.get(k, 0) for k in geom_keys) or bool(new_geom_errs)
+        if (intro_drc or geom_regressed) and not a.allow_regressions:
+            for ge in new_geom_errs[:25]:
+                print("  +GEOM:", ge)
+            raise SystemExit(
+                "BLOCKED: edit introduced regressions (introduced_drc=%d, new_geom_errors=%d, geom_regressed=%s); "
+                "fix geometry/via-in-pad/drill or pass --allow-regressions"
+                % (len(intro_drc), len(new_geom_errs), geom_regressed)
+            )
 
     js = "const out={delL:0,delV:0,addL:0,addV:0};\n"
     js += "const PCB_UUID=" + json.dumps(pcb_uuid or "") + ";\n"

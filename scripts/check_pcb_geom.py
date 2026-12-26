@@ -36,6 +36,10 @@ ANGLE_MIN_DEG = 134.5
 OCT_TOL_MIL = 0.1
 CENTER_EXEMPT_MIL = 1.5
 TJUNC_TOL_MIL = 0.15
+# Metric-aligned defaults: 0.80 mm = 31.496 mil; 0.30 mm = 11.811 mil; 0.50-0.30 = 0.20 mm = 7.874 mil
+POUR_20H_MIN_MIL = 31.4
+VIA_DRILL_MIN_MIL = 11.8
+VIA_ANNULAR_DIFF_MIN_MIL = 7.8
 
 
 def quant(x, y):
@@ -123,12 +127,147 @@ def normalize_pad(raw):
 
 def normalize_via(raw):
     outer = float(raw.get("outer_dia", raw.get("diameter", 24.0)))
+    raw_drill = raw.get("drill_dia", raw.get("hole", raw.get("drill")))
+    drill = None if raw_drill is None else float(raw_drill)
     return {
         "net": raw.get("net", ""),
         "x": float(raw["x"]),
         "y": float(raw["y"]),
         "r": outer / 2.0,
+        "outer": outer,
+        "drill": drill,
     }
+
+
+def _is_num(val):
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _arc_extremum_points(x0, y0, sweep_deg, x1, y1):
+    """Return cardinal extremum points (x, y) swept by a circular arc from (x0,y0) to (x1,y1)."""
+    pts = [(x1, y1)]
+    theta = math.radians(float(sweep_deg))
+    c = math.hypot(x1 - x0, y1 - y0)
+    if c <= 1e-9 or abs(theta) <= 1e-6 or abs(theta) >= 2.0 * math.pi - 1e-6:
+        return pts
+    sin_half = math.sin(abs(theta) * 0.5)
+    if sin_half <= 1e-9:
+        return pts
+    r = c / (2.0 * sin_half)
+    mx, my = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+    ux, uy = (x1 - x0) / c, (y1 - y0) / c
+    nx, ny = -uy, ux  # left normal for CCW > 0
+    tan_half = math.tan(theta * 0.5)
+    h = 0.0 if abs(tan_half) > 1e9 else (c / (2.0 * tan_half))
+    cx, cy = mx + h * nx, my + h * ny
+    a0 = math.atan2(y0 - cy, x0 - cx)
+    for k in range(-4, 9):
+        ang = k * (math.pi * 0.5)
+        if theta > 0:
+            inside = (a0 - 1e-9) <= ang <= (a0 + theta + 1e-9)
+        else:
+            inside = (a0 + theta - 1e-9) <= ang <= (a0 + 1e-9)
+        if inside:
+            pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+    return pts
+
+
+def polygon_bbox(poly):
+    """Parse JLCEDA polygon representation into (xmin, ymin, xmax, ymax) or None.
+
+    Supports:
+      - ['R', x0, y0, w, h, ...]  (top-left (x0, y0), extends +w right and -h down)
+      - ['C', cx, cy, r]          (circle)
+      - [x0, y0, 'L', x1, y1, 'ARC', angle_deg, x2, y2, ...] (includes arc extrema)
+      - [[x0, y0], [x1, y1], ...] or [{'x': x0, 'y': y0}, ...]
+      - {'polygon': ...} / {'points': ...}
+    """
+    if isinstance(poly, dict):
+        poly = poly.get("polygon") if "polygon" in poly else poly.get("points")
+    if not isinstance(poly, (list, tuple)) or len(poly) == 0:
+        return None
+    try:
+        first = poly[0]
+        if isinstance(first, str):
+            tag = first.strip().upper()
+            if tag == "R" and len(poly) >= 5:
+                x0, y0, w, h = float(poly[1]), float(poly[2]), float(poly[3]), float(poly[4])
+                xmin, xmax = min(x0, x0 + w), max(x0, x0 + w)
+                ymin, ymax = min(y0, y0 - h), max(y0, y0 - h)
+                if xmax > xmin and ymax > ymin:
+                    return (xmin, ymin, xmax, ymax)
+                return None
+            if tag == "C" and len(poly) >= 4:
+                cx, cy, r = float(poly[1]), float(poly[2]), abs(float(poly[3]))
+                if r > 0:
+                    return (cx - r, cy - r, cx + r, cy + r)
+                return None
+
+        if isinstance(first, (list, tuple, dict)):
+            xs, ys = [], []
+            for pt in poly:
+                if isinstance(pt, dict) and "x" in pt and "y" in pt:
+                    xs.append(float(pt["x"]))
+                    ys.append(float(pt["y"]))
+                elif isinstance(pt, (list, tuple)) and len(pt) >= 2 and _is_num(pt[0]) and _is_num(pt[1]):
+                    xs.append(float(pt[0]))
+                    ys.append(float(pt[1]))
+                else:
+                    return None
+            if len(xs) >= 3 and max(xs) > min(xs) and max(ys) > min(ys):
+                return (min(xs), min(ys), max(xs), max(ys))
+            return None
+
+        xs, ys = [], []
+        i = 0
+        n = len(poly)
+        while i < n:
+            tok = poly[i]
+            if isinstance(tok, str):
+                cmd = tok.strip().upper()
+                if cmd in ("ARC", "A"):
+                    if i + 3 >= n or not (_is_num(poly[i + 1]) and _is_num(poly[i + 2]) and _is_num(poly[i + 3])):
+                        return None
+                    end_x, end_y = float(poly[i + 2]), float(poly[i + 3])
+                    if xs and ys:
+                        for ax, ay in _arc_extremum_points(xs[-1], ys[-1], float(poly[i + 1]), end_x, end_y):
+                            xs.append(ax)
+                            ys.append(ay)
+                    else:
+                        xs.append(end_x)
+                        ys.append(end_y)
+                    i += 4
+                elif cmd in ("L", "M", "Z"):
+                    i += 1
+                else:
+                    return None
+            elif _is_num(tok) and i + 1 < n and _is_num(poly[i + 1]):
+                xs.append(float(tok))
+                ys.append(float(poly[i + 1]))
+                i += 2
+            else:
+                return None
+        if len(xs) >= 3 and max(xs) > min(xs) and max(ys) > min(ys):
+            return (min(xs), min(ys), max(xs), max(ys))
+    except Exception:
+        return None
+    return None
+
+
+def select_board_bbox(outlines):
+    """Return the largest-area valid (xmin, ymin, xmax, ymax) among outline items, or None."""
+    best = None
+    best_area = 0.0
+    for item in outlines or []:
+        raw_poly = item.get("polygon", item) if isinstance(item, dict) else item
+        bb = polygon_bbox(raw_poly)
+        if bb is None:
+            continue
+        area = (bb[2] - bb[0]) * (bb[3] - bb[1])
+        if area > best_area:
+            best_area = area
+            best = bb
+    return best
 
 
 def to_pad_local(px, py, pad):
@@ -415,7 +554,14 @@ def split_same_net_intersections(tracks):
     return expanded
 
 
-def check_pcb_geometry(data, via_smd_min=8.0, min_clearance=6.5):
+def check_pcb_geometry(
+    data,
+    via_smd_min=8.0,
+    min_clearance=6.5,
+    pour_20h_min=POUR_20H_MIN_MIL,
+    via_drill_min=VIA_DRILL_MIN_MIL,
+    via_annular_min=VIA_ANNULAR_DIFF_MIN_MIL,
+):
     schema_errors = validate_schema(data)
     if schema_errors:
         return {
@@ -430,7 +576,11 @@ def check_pcb_geometry(data, via_smd_min=8.0, min_clearance=6.5):
                 "other_angles_lt_135": 0,
                 "via_smd_violations": 0,
                 "min_via_smd_mil": None,
+                "via_drill_violations": 0,
+                "min_via_drill_mil": None,
+                "via_annular_violations": 0,
                 "clearance_violations": 0,
+                "pour_20h_violations": 0,
                 "total_errors": len(schema_errors),
             },
             "errors": schema_errors,
@@ -521,7 +671,30 @@ def check_pcb_geometry(data, via_smd_min=8.0, min_clearance=6.5):
 
     smd_pads = [p for p in pads if not p["is_th"]]
     min_via_smd_observed = float("inf")
+    via_drill_errors = []
+    via_annular_errors = []
+    min_via_drill_observed = float("inf")
+    require_drill = (via_drill_min > 0.0) and bool(data.get("schema") or data.get("source"))
     for vi, v in enumerate(vias):
+        if v["drill"] is None:
+            if require_drill:
+                via_drill_errors.append(
+                    f"[VIA-DRILL-MISSING] via#{vi}({v['net']})@({v['x']},{v['y']}) missing drill_dia/hole field"
+                )
+        else:
+            if v["drill"] < min_via_drill_observed:
+                min_via_drill_observed = v["drill"]
+            if via_drill_min > 0.0 and v["drill"] < via_drill_min - 1e-3:
+                via_drill_errors.append(
+                    f"[VIA-DRILL-MIN] via#{vi}({v['net']})@({v['x']},{v['y']}) "
+                    f"drill={v['drill']:.2f} mil < {via_drill_min:.1f} mil (0.30mm ≈ 11.8 mil free standard)"
+                )
+            ann_diff = v["outer"] - v["drill"]
+            if v["outer"] <= v["drill"] or (via_annular_min > 0.0 and ann_diff < via_annular_min - 1e-3):
+                via_annular_errors.append(
+                    f"[VIA-ANNULAR-MIN] via#{vi}({v['net']})@({v['x']},{v['y']}) "
+                    f"outer-drill={v['outer']:.2f}-{v['drill']:.2f}={ann_diff:.2f} mil < {via_annular_min:.1f} mil"
+                )
         for p in smd_pads:
             if abs(v["x"] - p["x"]) > p["aabb_hw"] + v["r"] + via_smd_min + 2.0:
                 continue
@@ -625,13 +798,52 @@ def check_pcb_geometry(data, via_smd_min=8.0, min_clearance=6.5):
                     f"[CLR-VIA-PAD] via#{i}({v1['net']}) vs pad {p['id']}({p['net']}) gap={gap:.2f} mil"
                 )
 
+    pour_errors = []
+    outlines = data.get("outline") or []
+    pours = data.get("pours") or []
+    inner_pours = [
+        pr for pr in pours
+        if isinstance(pr, dict) and int(pr.get("layer", 0) or 0) in (15, 16)
+    ]
+    if inner_pours:
+        if not outlines:
+            pour_errors.append(
+                "[POUR-20H-OUTLINE] L15/L16 inner-layer pours exist but 'outline' is missing or empty for 20H check"
+            )
+        else:
+            board_bb = select_board_bbox(outlines)
+            if board_bb is None:
+                pour_errors.append(
+                    "[POUR-20H-OUTLINE] failed to parse any valid closed board outline polygon for 20H inner-pour check"
+                )
+            else:
+                bxmin, bymin, bxmax, bymax = board_bb
+                for pr in inner_pours:
+                    pl = int(pr.get("layer", 0) or 0)
+                    pname = pr.get("name") or pr.get("net") or f"L{pl}"
+                    pbb = polygon_bbox(pr.get("polygon"))
+                    if pbb is None:
+                        pour_errors.append(
+                            f"[POUR-20H-PARSE] L{pl} pour {pname} polygon could not be parsed for 20H check"
+                        )
+                        continue
+                    pxmin, pymin, pxmax, pymax = pbb
+                    inset = min(pxmin - bxmin, bxmax - pxmax, pymin - bymin, bymax - pymax)
+                    if inset < pour_20h_min - 1e-3:
+                        pour_errors.append(
+                            f"[POUR-20H-PULLBACK] L{pl} pour {pname} inset={inset:.1f} mil < {pour_20h_min:.1f} mil (0.80mm ≈ 31.5 mil 20H rule)"
+                        )
+
     all_errors = (
         non_oct_errors
         + right_angle_errors
         + acute_angle_errors
         + other_angle_errors
         + via_smd_errors
+        + via_drill_errors
+        + via_annular_errors
         + clearance_errors
+        + pour_errors
     )
 
     return {
@@ -646,7 +858,11 @@ def check_pcb_geometry(data, via_smd_min=8.0, min_clearance=6.5):
             "other_angles_lt_135": len(other_angle_errors),
             "via_smd_violations": len(via_smd_errors),
             "min_via_smd_mil": None if min_via_smd_observed == float("inf") else round(min_via_smd_observed, 2),
+            "via_drill_violations": len(via_drill_errors),
+            "min_via_drill_mil": None if min_via_drill_observed == float("inf") else round(min_via_drill_observed, 2),
+            "via_annular_violations": len(via_annular_errors),
             "clearance_violations": len(clearance_errors),
+            "pour_20h_violations": len(pour_errors),
             "total_errors": len(all_errors),
         },
         "errors": all_errors,
@@ -654,9 +870,12 @@ def check_pcb_geometry(data, via_smd_min=8.0, min_clearance=6.5):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check PCB 5-invariant geometry rules.")
+    parser = argparse.ArgumentParser(description="Check PCB geometry, via-in-pad, drill/annular size, and 20H pullback rules.")
     parser.add_argument("input_json", help="Path to PCB geometry JSON (mil)")
     parser.add_argument("--via-smd-min", type=float, default=8.0, help="Min via-to-SMD edge distance in mil (default: 8.0)")
+    parser.add_argument("--via-drill-min", type=float, default=VIA_DRILL_MIN_MIL, help="Min via drill diameter in mil (default: 11.8 ≈ 0.30mm; 0 disables)")
+    parser.add_argument("--via-annular-min", type=float, default=VIA_ANNULAR_DIFF_MIN_MIL, help="Min via (outer - drill) in mil (default: 7.8 ≈ 0.20mm; 0 disables)")
+    parser.add_argument("--pour-20h-min", type=float, default=POUR_20H_MIN_MIL, help="Min inner-layer (L15/L16) pour pullback in mil (default: 31.4 ≈ 0.80mm)")
     parser.add_argument("--clearance", type=float, default=6.5, help="Min foreign-net copper clearance in mil (default: 6.5)")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     args = parser.parse_args()
@@ -664,7 +883,14 @@ def main():
     with open(args.input_json, "r", encoding="utf-8") as f:
         data = json.load(f)
 
-    result = check_pcb_geometry(data, via_smd_min=args.via_smd_min, min_clearance=args.clearance)
+    result = check_pcb_geometry(
+        data,
+        via_smd_min=args.via_smd_min,
+        min_clearance=args.clearance,
+        pour_20h_min=args.pour_20h_min,
+        via_drill_min=args.via_drill_min,
+        via_annular_min=args.via_annular_min,
+    )
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
@@ -674,7 +900,9 @@ def main():
             f"tracks={s['tracks']} vias={s['vias']} pads={s['pads']} | "
             f"non_oct={s['non_oct']} right90={s['right_angles_85_95']} acute={s['acute_angles_lt_85']} "
             f"other_lt135={s['other_angles_lt_135']} via_smd={s['via_smd_violations']} "
-            f"(min={s['min_via_smd_mil']} mil) clr={s['clearance_violations']}"
+            f"(min={s['min_via_smd_mil']} mil) via_drill={s['via_drill_violations']} "
+            f"(min={s['min_via_drill_mil']} mil) via_annular={s['via_annular_violations']} "
+            f"clr={s['clearance_violations']} pour20h={s['pour_20h_violations']}"
         )
         for e in result["errors"][:50]:
             print("  ERROR:", e)

@@ -1,4 +1,9 @@
-"""Equivalent teardrop generator for JLCEDA Pro (no native teardrop API).
+"""Equivalent teardrop fallback generator for JLCEDA Pro (used when no native teardrop API exists).
+
+Policy:
+    When a future JLCEDA Pro release exposes a verified native teardrop creation
+    API (inspectable via ``lceda-pro doc api`` or ``scripts/probe_eda_api.js``),
+    prefer calling the native API directly instead of this Fill-based fallback.
 
 The script plans teardrop copper fills offline from a PCB snapshot exported by
 ``export_pcb_snapshot.py`` and can inject them into a live ``HALF_OFFLINE``
@@ -41,6 +46,14 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+try:
+    from check_pcb_geom import select_board_bbox as _select_board_bbox
+except ImportError:
+    _select_board_bbox = None
 
 DEFAULT_EXE = r"D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe"
 TH_LAYER = 12
@@ -200,6 +213,10 @@ def extract_polygon_source(polygon):
 
 
 def parse_outline_bounds(snapshot):
+    if _select_board_bbox is not None:
+        bb = _select_board_bbox(snapshot.get("outline", []) or [])
+        if bb is not None:
+            return bb
     for item in snapshot.get("outline", []) or []:
         source = extract_polygon_source(item.get("polygon"))
         if isinstance(source, list) and len(source) >= 5 and source[0] == "R":

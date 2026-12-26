@@ -126,7 +126,7 @@ await eda.pcb_Document.save();
    - C 电源与回流优先：围绕电源入口、转换器和主要负载组织供电、回流与散热；
    - D 空间与装配优先：优化正反面分配、模块分组、出线方向、可焊性和可达性。
    仅挪阻容、换布线顺序或随机打散不算新布局；无法形成有效候选时列出阻挡条件和可放宽项，不擅自解锁。
-4. **逐块摆位与试布**：先摆关键器件，再摆外围；去耦电容按“电源脚 → 电容 → 地”的完整路径检查。每个模块收尾时，在副本中试走内部网络和跨模块出入口，检查裸焊盘、过孔和邻网；清掉试线后再调整。
+4. **逐块摆位与试布（以 `Anchor-Satellite` 模块簇为最小移动单元）**：直接继承原理图功能分区，先在每个模块内部围绕核心锚点芯片（`Anchor`）把卫星阻容（`Satellite`）按 `0°/90°` 对齐紧贴引脚预组装好（接口模块保持“连接器→TVS→滤波/串阻→收发器”贴边一字链），再按三档密度将模块房间摆入板框并留出模块间走廊（移动候选方案时整块平移/旋转或做 L 型柔性咬合，严禁把卫星阻容拆散乱塞到其他模块空隙）；去耦电容按“电源脚 → 电容 → 地”的完整路径检查。每个模块收尾时，在副本中试走内部网络和跨模块出入口，检查裸焊盘、过孔和邻网；清掉试线后再调整。
 5. **同条件整板试布**：各候选使用同一套规则、离线规划器、资源预算和补布机会；记录每轮结果，保留最佳真实副本及各轮平均表现，禁止拼接不同轮次的最优指标。试布线只存在于临时副本，不能写入正式工程。
 6. **统一评估**：先看硬门槛和实际铜形，再看候选差异。可选的只读评分器（如本机已安装 CuMind）只能作为辅助证据，不能替代 `scripts/check_pcb_geom.py`、EDA 原生 DRC、飞线检查和分层图目检；缺失证据标为未知，不用估值填表。
 7. **交用户选版**：提供候选差异、最佳/平均接通率、未连分支、关键链路、过孔、主要风险和推荐方案；推荐不等于确认。用户选定 A/B/C/D 或组合/修改意见后，若组合或改摆位需重新试布并再次确认。
@@ -170,8 +170,8 @@ const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.t
 
 - 规则不持久化，每次重启会话跑 DRC 前都要重设。可直接用 `scripts/check_pcb_drc_ratlines.js` 一次性输出规则名、DRC 分类计数和飞线明细；该脚本会切换文档，用户正在编辑时改用独立会话。
 - `checkDetailed({ includeGroups: true }).violations` 每项包含 `ruleName`、`errorType`、`obj1/obj2`（图元 ID）、`obj1Type/obj2Type`、`position`，可按 `ruleName + errorType` 分组统计（常见分组：`copperThickness1oz` 安全间距、`otherClearance` 器件间距、`Common` 未连接）；`getRatlines({ limit: 500 })` 返回 `{ items, total }`，`items` 可按 `net` 统计飞线网络。离线布线 0 error 不等于 EDA DRC 0，必须写入后在独立 `invoke` 复检。
-- 几何终检用 Python 离线校验：运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（走线 5 大不变量、过孔距 SMD 焊盘 ≥ 8 mil、异网净距；6.5 是安全余量）；`python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json`（DRC-lite 预检/分簇，默认 6.0 贴近 JLC 0.152 mm，不建模孔/槽/丝印/板边）；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（若已执行泪滴可追加 `--expect-teardrops`）。
-- 等效泪滴（无原生 API）：`python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json` 离线规划，`python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <绝对路径.eprj2>` 自动备份后原地写入并复检 DRC；详见 `pcb-rules.md` §6。
+- 几何与离线校验分工：规划/重布预检运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（留 `0.5 mil` 网格余量）；阶段 7 终检运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.0`（对齐嘉立创 `0.152 mm ≈ 5.984 mil` 基线，严查原生 DRC 不报的直角/锐角/同网盘中孔/孔径/环宽/内层 `20H`）；`python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json` 用于快速违例分簇；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（凡已执行泪滴统一追加 `--expect-teardrops`）。
+- 泪滴策略（**原生 API 优先，脚本作无 API 版本兜底**）：若未来客户端升级开放了官方原生泪滴生成 API（可用 `probe_eda_api.js` 核查），直接调用原生 API 并停用脚本；当前无原生 API 版本下使用 `python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json` 与 `python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <绝对路径.eprj2>`（写前自动备份、原地写入与 DRC 复检回滚），详见 `pcb-rules.md` §6。
 
 ### 7.1 从 `.eprj2` 导出 PCB 快照与布局评分
 
@@ -181,16 +181,16 @@ const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.t
 ```powershell
 python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --session <sessionId> --output tmp/pcb_snapshot.json
 python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --output tmp/pcb_snapshot.json
-python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5
+python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.0
 python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
 ```
 
 - 省略 `--session` 时脚本尝试以 headless 方式打开 `.eprj2` 并自动关闭；若当前客户端未启动或文档未就绪，先打开 JLCEDA Pro 重试，或改用 `--visible`。
 - 多 PCB 工程用 `--board <名称或UUID>` 指定目标；快照只写入 `tmp/`，不写回 `.eprj2`。
 - `score_pcb_layout.py` 是启发式参考分，会纳入 `check_pcb_geom.py` 的几何错误；它不是 CuMind V11 模型分，不能替代原生 DRC、飞线和人工分层图检查。
-- 局部修线/整网重布闭环（详见 `pcb-drc-cleanup-playbook.md` §3–§5）：
+- 局部修线/整网重布闭环（普通低速 GPIO 默认走外层 `1,2` + 免费标准过孔 `12:24`，详见 `pcb-drc-cleanup-playbook.md` §3–§5）：
   ```powershell
-  python scripts/pcb_multilayer_router.py tmp/pcb_snapshot.json --mode net --nets "PA8:8:1,2,16:8:16" --out tmp/route_plan.json
+  python scripts/pcb_multilayer_router.py tmp/pcb_snapshot.json --mode net --nets "PA8:8:1,2:12:24" --out tmp/route_plan.json
   python scripts/pcb_edit_apply.py tmp/pcb_snapshot.json tmp/route_plan.json --out-snapshot tmp/updated_snapshot.json --out-js tmp/push_edits.js
   python scripts/invoke_save.py <sessionId> tmp/push_edits.js tmp/push_out.json
   ```

@@ -5,7 +5,7 @@
 以下英文章节是完整贡献规范，这里提供快速摘要：
 
 - 本仓库是嘉立创 EDA 专业版的 Agent Skill。`SKILL.md` 是执行入口，详细规则应按任务需要从 `references/` 加载；`scripts/invoke_save.py` 用于在运行中的 JLCEDA 会话执行脚本，`scripts/check_eprj2.py` 可只读审计 `.eprj2`，`scripts/export_pcb_snapshot.py` 通过 EDA API 导出 PCB 几何快照。
-- 仓库没有构建系统或自动化测试。提交前至少执行 `python -m py_compile scripts/invoke_save.py scripts/check_eprj2.py scripts/install_companions.py scripts/export_pcb_snapshot.py scripts/score_pcb_layout.py scripts/check_sch_graph.py scripts/check_pcb_geom.py scripts/check_gerber_g36.py` 和 `git diff --check`。
+- 仓库没有构建系统或单元测试框架。提交前至少执行 `python -m py_compile scripts/*.py` 和 `git diff --check`。
 - 保持 `README.md` 双语，核心技能与参考文档以中文为主；命令、API、参数名和标识符应保持原样。修改阈值或流程后，同步核对 `SKILL.md` 与对应参考文档。
 - 外部文献/参考资料（PDF、Datasheet、厂商文档等）统一放入 `datasource/`；该目录已在 `.gitignore` 中忽略，不纳入 Git。提炼后的规则写入 `references/`，来源只写文献名称/版本，不引用本地路径。
 - 禁止直接写入 `.eprj2` 的 SQLite 数据库；所有工程修改必须通过 EDA API。使用 `HALF_OFFLINE`，写前备份，调用 `save()` 后核验磁盘状态。
@@ -17,14 +17,14 @@
 - `references/` contains task-specific guidance for workflows, schematics, hardware, PCB design, API pitfalls, and release checks. Load only relevant files.
 - `docs/` contains the archived master reference and the companion-skill layering/fallback design.
 - `datasource/` is a local, untracked folder for external reference documents (PDFs, datasheets, vendor manuals); do not commit its contents.
-- `scripts/` contains stdlib-only helpers: `invoke_save.py` (CLI wrapper), `check_eprj2.py` (read-only `.eprj2` structure auditor), `install_companions.py` (opt-in official companion installer), `export_pcb_snapshot.py` (EDA API geometry exporter), `score_pcb_layout.py` (heuristic layout scorer), `check_sch_graph.py` (schematic 6-invariant checker), `check_pcb_geom.py` (PCB 5-invariant checker), and `check_gerber_g36.py` (Gerber G36 dead-copper analyzer).
-- There is no application source tree or automated test suite.
+- `scripts/` contains stdlib-only Python and JS helpers: `invoke_save.py` (CLI wrapper), `check_eprj2.py` (read-only `.eprj2` structure auditor), `install_companions.py` (opt-in official companion installer), `export_pcb_snapshot.py` (EDA API geometry exporter), `probe_eda_api.js` (API field/rule/teardrop probe), `check_pcb_drc_ratlines.js` (live 2/4-layer DRC & ratline check), `score_pcb_layout.py` (heuristic layout & modular cohesion scorer), `check_sch_graph.py` (schematic 6-invariant checker), `check_pcb_geom.py` (PCB geometry, Via-in-Pad, drill/annular, and 20H checker), `pcb_offline_drc.py` (DRC-lite pre-check & violation clustering), `pcb_multilayer_router.py` (2 mil octilinear multi-layer A* router), `pcb_astar_router_template.py` (single-layer A* template), `pcb_edit_apply.py` (offline dual-gate edit verifier & push JS generator), `add_teardrops.py` (`pcb_PrimitiveFill` teardrop fallback when no native API exists), and `check_gerber_g36.py` (Gerber G36 dead-copper analyzer).
+- There is no application source tree or external package dependency.
 
 ## Build, Test, and Development Commands
 
 There is no build system or package manager. Run checks from the repository root:
 
-- `python -m py_compile scripts/invoke_save.py scripts/check_eprj2.py scripts/install_companions.py scripts/export_pcb_snapshot.py scripts/score_pcb_layout.py scripts/check_sch_graph.py scripts/check_pcb_geom.py scripts/check_gerber_g36.py` validates Python syntax.
+- `python -m py_compile scripts/*.py` validates Python syntax across all helper scripts.
 - `git diff --check` detects whitespace errors.
 - `python scripts/invoke_save.py <session> <code_file> <out_file> [args_json] [timeout_ms]` runs a script in a live JLCEDA session.
 - Set `LCEDA_PRO` to override the helper's default executable path.

@@ -40,7 +40,7 @@
 | :-: | :--- | :--- | :--- |
 | 21 | `pcb_Document.importChanges(pcbUuid)` 或空白 PCB 未设叠层/板框就布线 | 默认 `force=false` 静默不更新；新建 PCB 默认仅 2 层且无板框；用 `Line.create` 画板框层(`11`)报错 | 按冻结层数 `pcb_Layer.setTheNumberOfCopperLayers(targetLayers)`（`2` 或 `4` 层正片）；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**注意板内坐标 Y 全为负值 `[-H, 0]`**）；再 `importChanges(pcbUuid, true)` |
 | 21b | `pcb_Layer.getAllLayers().filter(l => l.type === 'SIGNAL')` 直接当启用铜层数 | 返回结果包含未启用的停用内层（`layerStatus === 0`），误判层数 | 必须同时过滤 `l.type === 'SIGNAL' && l.layerStatus === 1` |
-| 22 | `bool(pad.hole)` 判通孔 / 读 `pad.component` / 直接信 `pad.pad[1]` 当通孔宽度 | SOT-89 顶层贴片大焊盘带残留 `hole` 误判双面障碍；`pad.component` 为 `undefined`；**圆形通孔 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是枚举码），当成 `1.7 mil` 窄缝会被布线直接横穿短路！** | 通孔唯一判据 `pad.layer === 12`；父器件用 `String(pad.primitiveId).startsWith(comp.primitiveId)`；**通孔尺寸必加修正：`if (w0 < 10 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63)`**；贴片 `rot % 180 ≈ 90` 时宽高对调 |
+| 22 | `bool(pad.hole)` 判通孔 / 读 `pad.component` / 直接信 `pad.pad[1]` 当通孔宽度 | SOT-89 顶层贴片大焊盘带残留 `hole` 误判双面障碍；`pad.component` 为 `undefined`；**圆形通孔 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是枚举码），当成 `1.7 mil` 窄缝会被布线直接横穿短路！** | 通孔唯一判据 `pad.layer === 12`；父器件用 `String(pad.primitiveId).startsWith(comp.primitiveId)`；**通孔尺寸必加修正：`if (w0 < 10 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63)`**；贴片 `rot % 180 ≈ 90` 宽高对调，非正交角度（如 `45°` 菱形主控）须转局部旋转坐标系求距 |
 | 23 | `pcb_MathPolygon.createPolygon` 传点对数组或末尾 `'Z'` | 返回 `undefined` | 一维命令数组 `[x0,y0,'L',x1,y1,...,x0,y0]`（首尾重合不加 `'Z'`）或 `['R',x,y,w,h,rot,r]` |
 | 24 | `overwriteCurrentRuleConfiguration(targetCfg)` 传外层对象或规则缺失时静默跳过/回退 `cfgs[0]` | 目标层规则未生效或误用错误规则；重启后还会退回双层板 | 按 `targetLayers`（2/4）匹配规则，未匹配直接 `throw Error`；传内层 `.config`：`overwriteCurrentRuleConfiguration(targetCfg.config)`，每次会话 DRC 前重设；可直接用 `scripts/check_pcb_drc_ratlines.js` |
 | 25 | `for (const r of await pcb_Document.getRatlines())` | `TypeError: ratlines is not iterable` | 传 `{ limit: 500 }`，读 `.items` / `.total` |
@@ -67,7 +67,7 @@
 | 41 | 想按网络/区域统计 DRC 违例 | `checkDetailed().violations[]` 的 `obj1/obj2` 是 primitiveId，与导出行列表不一致会错配 | 用 `export_pcb_snapshot.py` 导出的 id 建立 id→对象映射，再按 obj1/obj2 用并查集分簇；回归对比键包含类型/网络/间距/层/位置 |
 | 42 | 批量 `delete(id)` 后马上 `create` 同网络线段/过孔，结果出现“删不掉的旧线段”，且 id 变了、端点被改 | `delete()` 返回 true 但生效有延迟；紧接着 `create` 同网线段时 LCEDA 会把新旧共线/相邻线段自动合并 | 必须：循环 delete → 等 600~800 ms → `getAll()` 确认该网络计数为 0 → 再 create；推送脚本内加 wait |
 | 43 | 出现 length=0 的飞线（start 与 end 同坐标），或 Via-Via 违规 | A* 连续换层可能在同一格点生成两颗完全重合的过孔；同网重复过孔仍会被 DRC/飞线逻辑判为问题 | 按 (net, x, y) 对新增过孔去重；已存在重复时删掉多余那颗后 rebuild + save 再查 |
-| 44 | 想知道泪滴加了多少个 | 泪滴是 `pcb_PrimitiveFill`，不在 pours/lines 里 | `eda.pcb_PrimitiveFill.getAll().length`（与 `add_teardrops.py apply` 的 created 数对照） |
+| 44 | 用 `add_teardrops.py` 加完等效泪滴后在 `pours/lines` 里查不到数量 | 该脚本生成的等效泪滴是 `pcb_PrimitiveFill` 图元（GUI 原生泪滴则不是独立 Fill） | 脚本方案用 `eda.pcb_PrimitiveFill.getAll().length` 与 `.created.json` 核对；若未来客户端开放官方原生泪滴 API 则直调原生接口 |
 | 45 | `Component.modify(id,{rotation:...})` 旋转 2-pad 器件后按旧坐标布线 | 旋转绕组件原点进行，两个焊盘的位置互换 | 修改后重新导出/读取焊盘坐标，再做扇出与布线规划 |
 | 46 | 用 `pcb_PrimitiveLine.create` 创建多段共线线段，导出时数量/端点与计划不一致 | LCEDA 自动合并同网共线的相邻/重叠线段（保留或改写 primitiveId） | 不要依赖“创建=导出”；以导出快照为准做后续校验，pin/端点匹配用容差 |
 | 47 | 假设 `checkDetailed({ includeGroups: true }).violations` 是分组对象或按 `groups` 读总数 | 当前版本 `violations` 是数组，`groups` 结构可能不存在，统计为 0 或报错 | 读 `Array.isArray(drc.violations)` 后按 `ruleName + errorType` 自行统计；总数看 `drc.totalCount` |

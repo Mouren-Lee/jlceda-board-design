@@ -144,16 +144,28 @@ def is_cleared_by_subsequent_lpc(px, py, clear_regions_after):
     return False
 
 
-def is_compact_teardrop_attachment(pts, hit_vias, hit_pads):
-    """Require every vertex of a candidate teardrop fillet to remain tightly
-    anchored to at least one contacted same-net via or pad."""
+def is_compact_teardrop_attachment(pts, area, teardrop_max_area, hit_vias, hit_pads):
+    """Return True iff polygon is a compact teardrop fillet (GUI arc crescent OR
+    add_teardrops.py convex-hull Fill wrapping a circular via or through-hole pad).
+
+    GUI arc teardrops export only the outer neck (~300..800 mil^2), whereas
+    add_teardrops.py creates a convex-hull Fill covering the anchor circle +
+    0.75*D taper (~700..900 mil^2 on 24 mil vias, ~3200..5000 mil^2 on 63..79 mil
+    circular through-hole pads). Scaling both max_reach and allowed area by the
+    contacted anchor's radius cleanly accepts both forms while still rejecting
+    long single-via antenna tongues and large un-stitched copper islands.
+    """
     for v in hit_vias:
-        max_reach = v["r"] + max(30.0, v["r"] * 1.25)
-        if all(math.hypot(px - v["x"], py - v["y"]) <= max_reach for px, py in pts):
+        r = v["r"]
+        max_reach = r + max(32.0, r * 1.75)
+        max_area = max(teardrop_max_area, (math.pi + 3.8) * r * r)
+        if area <= max_area and all(math.hypot(px - v["x"], py - v["y"]) <= max_reach for px, py in pts):
             return True
     for p in hit_pads:
-        max_reach = p["outer_r"] + max(30.0, p["outer_r"] * 1.25)
-        if all(math.hypot(px - p["x"], py - p["y"]) <= max_reach for px, py in pts):
+        r = p["outer_r"]
+        max_reach = r + max(32.0, r * 1.75)
+        max_area = max(teardrop_max_area, (math.pi + 3.8) * r * r)
+        if area <= max_area and all(math.hypot(px - p["x"], py - p["y"]) <= max_reach for px, py in pts):
             return True
     return False
 
@@ -447,9 +459,8 @@ def analyze_gerber(
 
             if (
                 expect_teardrops
-                and area < teardrop_max_area
                 and (total_via_hits > 0 or total_pad_hits > 0)
-                and is_compact_teardrop_attachment(pts, hit_vias, hit_pads)
+                and is_compact_teardrop_attachment(pts, area, teardrop_max_area, hit_vias, hit_pads)
             ):
                 stats["teardrop_fillets"] += 1
                 total_teardrops += 1

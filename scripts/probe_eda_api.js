@@ -15,6 +15,23 @@ out.drcRules = (cfgs || []).map(c => ({
   spacing: c.config && c.config.Spacing ? c.config.Spacing : null,
 }));
 
+// 探查当前客户端是否已开放官方原生泪滴 API（一旦非空，阶段 8 必须直接改调原生 API 并停用 add_teardrops.py）
+const teardropApis = [];
+for (const nsKey of Object.keys(eda || {})) {
+  if (!/^(pcb|dmt|sys)_/i.test(nsKey)) continue;
+  const ns = eda[nsKey];
+  if (/teardrop/i.test(nsKey)) teardropApis.push(nsKey);
+  if (!ns) continue;
+  const proto = Object.getPrototypeOf(ns) || {};
+  const names = new Set([...Object.keys(ns), ...Object.getOwnPropertyNames(proto)]);
+  for (const fn of names) {
+    if (/teardrop/i.test(fn) && typeof ns[fn] === 'function') {
+      teardropApis.push(`${nsKey}.${fn}`);
+    }
+  }
+}
+out.nativeTeardropApis = teardropApis.sort();
+
 if (PCB_UUID && !PCB_UUID.startsWith('PUT_')) {
   const tab = await eda.dmt_EditorControl.openDocument(PCB_UUID);
   await new Promise(r => setTimeout(r, 500));

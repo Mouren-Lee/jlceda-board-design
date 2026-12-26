@@ -53,6 +53,11 @@ const components = await eda.pcb_PrimitiveComponent.getAll();
 const layers = await eda.pcb_Layer.getAllLayers();
 const nets = await eda.pcb_Net.getAllNets();
 const polylines = await eda.pcb_PrimitivePolyline.getAll();
+let pours = [], regions = [], fills = [], strings = [];
+try { pours = (await eda.pcb_PrimitivePour.getAll()) || []; } catch (e) {}
+try { regions = (await eda.pcb_PrimitiveRegion.getAll()) || []; } catch (e) {}
+try { fills = (await eda.pcb_PrimitiveFill.getAll()) || []; } catch (e) {}
+try { strings = (await eda.pcb_PrimitiveString.getAll()) || []; } catch (e) {}
 
 const componentRows = [];
 for (const component of (components || [])) {
@@ -142,6 +147,26 @@ return {
     line_width: polyline.getState_LineWidth(),
     locked: polyline.getState_PrimitiveLock(),
   })),
+  pours: (pours || []).map((pour) => ({
+    id: pour.getState_PrimitiveId ? pour.getState_PrimitiveId() : pour.primitiveId,
+    name: pour.getState_Name ? pour.getState_Name() : (pour.name ?? ""),
+    net: pour.getState_Net ? pour.getState_Net() : (pour.net ?? ""),
+    layer: pour.getState_Layer ? pour.getState_Layer() : pour.layer,
+    polygon: plain(pour.getState_Polygon ? pour.getState_Polygon() : pour.polygon),
+  })),
+  regions: (regions || []).map((reg) => ({
+    id: reg.getState_PrimitiveId ? reg.getState_PrimitiveId() : reg.primitiveId,
+    name: reg.getState_Name ? reg.getState_Name() : (reg.name ?? ""),
+    layer: reg.getState_Layer ? reg.getState_Layer() : reg.layer,
+    rule_type: plain(reg.getState_RuleType ? reg.getState_RuleType() : reg.ruleType),
+    polygon: plain(reg.getState_Polygon ? reg.getState_Polygon() : reg.polygon),
+  })),
+  extra_counts: {
+    pours: (pours || []).length,
+    regions: (regions || []).length,
+    teardrop_or_fills: (fills || []).length,
+    silkscreen_strings: (strings || []).length,
+  },
 };
 """
 

@@ -23,20 +23,23 @@ Notes:
 import argparse
 import json
 import math
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import check_pcb_geom
 
 
-def pad_bbox(p):
-    shape = p["pad"][0]
-    if shape == "POLYGON":
-        nums = [v for v in p["pad"][1] if isinstance(v, (int, float))]
-        xs, ys = nums[0::2], nums[1::2]
-        return min(xs), min(ys), max(xs), max(ys)
-    w, h = float(p["pad"][1]), float(p["pad"][2])
-    if p.get("layer") == 12 and w < 10:
-        w = h = max(w, h, 63.0)
-    if abs((float(p.get("rot") or 0) % 180.0) - 90.0) < 1.0:
-        w, h = h, w
-    return p["x"] - w / 2, p["y"] - h / 2, p["x"] + w / 2, p["y"] + h / 2
+def is_polygon_pad(p):
+    return isinstance(p.get("pad"), list) and len(p["pad"]) >= 2 and p["pad"][0] == "POLYGON"
+
+
+def polygon_pad_bbox(p):
+    nums = [v for v in p["pad"][1] if isinstance(v, (int, float))]
+    xs, ys = nums[0::2], nums[1::2]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def pt_seg(px, py, x1, y1, x2, y2):
@@ -69,28 +72,27 @@ def seg_rect(sx, sy, ex, ey, xmin, ymin, xmax, ymax):
     return min(seg_seg(sx, sy, ex, ey, e[0], e[1], e[2], e[3]) for e in edges)
 
 
-def pad_dist_seg(p, sx, sy, ex, ey):
-    if p["pad"][0] == "ELLIPSE":
-        r = max(float(p["pad"][1]), float(p["pad"][2])) / 2.0
-        return pt_seg(p["x"], p["y"], sx, sy, ex, ey) - r
-    xmin, ymin, xmax, ymax = pad_bbox(p)
-    return seg_rect(sx, sy, ex, ey, xmin, ymin, xmax, ymax)
+def pad_dist_seg(p, npad, sx, sy, ex, ey):
+    if npad is None:
+        xmin, ymin, xmax, ymax = polygon_pad_bbox(p)
+        return seg_rect(sx, sy, ex, ey, xmin, ymin, xmax, ymax)
+    return check_pcb_geom.dist_seg_to_pad({"x1": sx, "y1": sy, "x2": ex, "y2": ey}, npad)
 
 
-def pad_dist_pt(p, x, y):
-    if p["pad"][0] == "ELLIPSE":
-        r = max(float(p["pad"][1]), float(p["pad"][2])) / 2.0
-        return math.hypot(x - p["x"], y - p["y"]) - r
-    xmin, ymin, xmax, ymax = pad_bbox(p)
-    dx = max(xmin - x, 0.0, x - xmax)
-    dy = max(ymin - y, 0.0, y - ymax)
-    return math.hypot(dx, dy)
+def pad_dist_pt(p, npad, x, y):
+    if npad is None:
+        xmin, ymin, xmax, ymax = polygon_pad_bbox(p)
+        dx = max(xmin - x, 0.0, x - xmax)
+        dy = max(ymin - y, 0.0, y - ymax)
+        return math.hypot(dx, dy)
+    return check_pcb_geom.dist_point_to_pad(x, y, npad)
 
 
 def check(snapshot, clr=6.0):
     tracks = snapshot.get("tracks", [])
     vias = snapshot.get("vias", [])
     pads = snapshot.get("pads", [])
+    norm_pads = [None if is_polygon_pad(p) else check_pcb_geom.normalize_pad(p) for p in pads]
     viol = []
     for i in range(len(tracks)):
         a = tracks[i]
@@ -117,15 +119,20 @@ def check(snapshot, clr=6.0):
                 viol.append(dict(type="TV", gap=round(g, 2), net1=a["net"], net2=v["net"], layer=a["layer"],
                                  id1=a["id"], id2=v["id"], pos=[v["x"], v["y"]]))
     for a in tracks:
-        for p in pads:
+        axmin, axmax = min(a["x1"], a["x2"]), max(a["x1"], a["x2"])
+        aymin, aymax = min(a["y1"], a["y2"]), max(a["y1"], a["y2"])
+        margin = a["width"] * 0.5 + clr + 4.0
+        for p, npad in zip(pads, norm_pads):
             if a["net"] == p["net"]:
                 continue
             if not (p["layer"] == 12 or p["layer"] == a["layer"]):
                 continue
-            if (max(a["x1"], a["x2"]) + 80 < p["x"] - 40 or min(a["x1"], a["x2"]) - 80 > p["x"] + 40 or
-                max(a["y1"], a["y2"]) + 80 < p["y"] - 40 or min(a["y1"], a["y2"]) - 80 > p["y"] + 40):
+            hw = npad["aabb_hw"] if npad is not None else 60.0
+            hh = npad["aabb_hh"] if npad is not None else 60.0
+            if (axmax + margin < p["x"] - hw or axmin - margin > p["x"] + hw or
+                aymax + margin < p["y"] - hh or aymin - margin > p["y"] + hh):
                 continue
-            g = pad_dist_seg(p, a["x1"], a["y1"], a["x2"], a["y2"]) - a["width"] / 2
+            g = pad_dist_seg(p, npad, a["x1"], a["y1"], a["x2"], a["y2"]) - a["width"] / 2
             if g < clr - 1e-6:
                 viol.append(dict(type="TP", gap=round(g, 2), net1=a["net"], net2=p["net"], layer=a["layer"],
                                  id1=a["id"], id2=p["id"], pos=[p["x"], p["y"]]))
@@ -143,10 +150,10 @@ def check(snapshot, clr=6.0):
                 viol.append(dict(type="VV", gap=round(g, 2), net1=a["net"], net2=b["net"], layer=0,
                                  id1=a["id"], id2=b["id"], pos=[a["x"], a["y"]]))
     for v in vias:
-        for p in pads:
+        for p, npad in zip(pads, norm_pads):
             if v["net"] == p["net"]:
                 continue
-            g = pad_dist_pt(p, v["x"], v["y"]) - v["outer_dia"] / 2
+            g = pad_dist_pt(p, npad, v["x"], v["y"]) - v["outer_dia"] / 2
             if g < clr - 1e-6:
                 viol.append(dict(type="VP", gap=round(g, 2), net1=v["net"], net2=p["net"], layer=0,
                                  id1=v["id"], id2=p["id"], pos=[v["x"], v["y"]]))
