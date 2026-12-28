@@ -17,7 +17,7 @@ Usage:
         [--no-vias] [--no-th-pads] [--max 400]
 
     python scripts/add_teardrops.py apply <plan.json> --session <id>
-        [--project <project.eprj2>] [--backup-dir <dir>]
+        [--project <project.eprj2|project.eprj3>] [--backup-dir <dir>]
         [--allow-existing-drc] [--keep-on-drc] [--no-backup]
         [--created-out created.json] [--timeout 180000]
 
@@ -26,8 +26,8 @@ Usage:
 
 Safety gates (apply):
     - session mode must be HALF_OFFLINE;
-    - the original ``.eprj2`` is backed up to ``backup/`` first (unless
-      --no-backup) and is edited in place afterwards;
+    - the original ``.eprj2`` file or ``.eprj3`` folder is backed up first
+      (unless --no-backup) and is edited in place afterwards;
     - baseline DRC must be 0 unless --allow-existing-drc is given;
     - post-apply DRC is run in a separate invoke and any new violation rolls
       back all fills created by this run (unless --keep-on-drc).
@@ -229,14 +229,22 @@ def parse_outline_bounds(snapshot):
 
 
 def copper_layer_count(snapshot):
+    return len(enabled_copper_layers(snapshot))
+
+
+def enabled_copper_layers(snapshot):
     layers = snapshot.get("layers") or []
-    return len(
-        [
-            layer
-            for layer in layers
-            if layer.get("type") == "SIGNAL" and int(layer.get("layerStatus", 1)) == 1
-        ]
-    )
+    enabled = set()
+    for layer in layers:
+        if not isinstance(layer, dict):
+            continue
+        if layer.get("type") != "SIGNAL" or int(layer.get("layerStatus", 1)) != 1:
+            continue
+        try:
+            enabled.add(int(layer.get("id")))
+        except (TypeError, ValueError):
+            continue
+    return enabled
 
 
 def circle_points(cx, cy, radius, segments=32):
@@ -578,7 +586,10 @@ def build_teardrop_polygon(anchor, hit, length_factor):
 
 def plan_teardrops(snapshot, args):
     layers = [int(value) for value in args.layers.split(",") if value.strip()]
-    layers = [layer for layer in layers if layer in OUTER_COPPER or layer in (15, 16)]
+    valid_layers = enabled_copper_layers(snapshot)
+    if not valid_layers:
+        valid_layers = set(OUTER_COPPER) | set(range(15, 41))
+    layers = [layer for layer in layers if layer in valid_layers]
     if not layers:
         raise ValueError("no valid copper layers specified")
     obstacles = build_obstacles(snapshot, layers)
@@ -711,14 +722,14 @@ def plan_teardrops(snapshot, args):
 
 BASELINE_DRC_JS = r"""
 const copperLayers = __COPPER_LAYERS__;
-if (copperLayers === 4) {
+if (copperLayers >= 4) {
   const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
   const target = (cfgs || []).find((cfg) => /Multiple Layers/i.test(cfg.name || ""));
-  if (!target) throw new Error("4-layer DRC rule configuration not found");
+  if (!target) throw new Error("multi-layer (>=4) DRC rule configuration not found");
   await eda.pcb_Drc.overwriteCurrentRuleConfiguration(target.config);
 } else if (copperLayers === 2) {
   const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
-  const target = (cfgs || []).find((cfg) => /2\s*Layers|Single.*Double|Double/i.test(cfg.name || ""));
+  const target = (cfgs || []).find((cfg) => /2\s*Layers|Two\s*Layers|Single.*Double|Double/i.test(cfg.name || ""));
   if (!target) throw new Error("2-layer DRC rule configuration not found");
   await eda.pcb_Drc.overwriteCurrentRuleConfiguration(target.config);
 }
@@ -815,11 +826,54 @@ def run_drc(exe, session, copper_layers, timeout_ms):
     return invoke_js(exe, session, source, timeout_ms)
 
 
+def is_eprj3(project):
+    return project.suffix.lower() == ".eprj3"
+
+
+def project_state(project):
+    project = Path(project)
+    if not is_eprj3(project):
+        stat = project.stat()
+        return (stat.st_mtime_ns, stat.st_size, 1)
+    root = project.parent
+    files = [project]
+    for name in ("sch", "pcb", "panel"):
+        folder = root / name
+        if folder.is_dir():
+            files.extend(path for path in folder.rglob("*") if path.is_file())
+    stats = [path.stat() for path in files]
+    return (
+        max((stat.st_mtime_ns for stat in stats), default=0),
+        sum(stat.st_size for stat in stats),
+        len(stats),
+    )
+
+
 def backup_project(project, backup_dir=None):
     project = Path(project)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    if is_eprj3(project):
+        root = project.parent
+        target_dir = Path(backup_dir) if backup_dir else root.parent / "backup"
+        target = target_dir / f"{root.name}_before_teardrops_{stamp}"
+        counter = 1
+        while target.exists():
+            target = target_dir / f"{root.name}_before_teardrops_{stamp}_{counter}"
+            counter += 1
+        root_resolved = root.resolve()
+        target_resolved = target.resolve()
+        if target_resolved == root_resolved or root_resolved in target_resolved.parents:
+            raise RuntimeError(
+                "backup directory must be outside the .eprj3 project root"
+            )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(root, target)
+        if not (target / project.name).is_file():
+            raise RuntimeError(f"backup is missing .eprj3 index: {target}")
+        return target
+
     target_dir = Path(backup_dir) if backup_dir else project.parent / "backup"
     target_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     target = target_dir / f"{project.stem}_before_teardrops_{stamp}.eprj2"
     shutil.copy2(project, target)
     if target.stat().st_size != project.stat().st_size:
@@ -830,8 +884,8 @@ def backup_project(project, backup_dir=None):
 def wait_for_file_change(project, before, timeout_sec=15.0):
     deadline = time.time() + timeout_sec
     while True:
-        after = project.stat()
-        if after.st_mtime_ns != before.st_mtime_ns or after.st_size != before.st_size:
+        after = project_state(project)
+        if after != before:
             return after, True
         if time.time() >= deadline:
             return after, False
@@ -867,7 +921,7 @@ def cmd_apply(args):
     project = Path(args.project) if args.project else session_project_path(exe, args.session)
     if project is None or not project.is_file():
         print(
-            "error: cannot resolve the session project path; pass --project <abs path .eprj2>",
+            "error: cannot resolve the session project path; pass --project <abs path .eprj2|.eprj3>",
             file=sys.stderr,
         )
         return 2
@@ -891,7 +945,7 @@ def cmd_apply(args):
         )
         return 3
 
-    stat_before = project.stat()
+    stat_before = project_state(project)
     payload = json.dumps({"candidates": candidates}, ensure_ascii=False)
     result = invoke_js(
         exe, args.session, APPLY_JS.replace("__PLAN__", payload), args.timeout
@@ -906,7 +960,7 @@ def cmd_apply(args):
     for failure in failures[:10]:
         print("  failure:", json.dumps(failure, ensure_ascii=False))
     if not file_changed:
-        print("warning: disk .eprj2 mtime/size did not change after save()", file=sys.stderr)
+        print("warning: disk project mtime/size did not change after save()", file=sys.stderr)
 
     created_path = Path(args.created_out) if args.created_out else Path(args.input).with_suffix(".created.json")
     write_json(
@@ -1064,7 +1118,7 @@ def build_parser():
     plan_parser = subparsers.add_parser("plan", help="plan teardrops offline from a PCB snapshot")
     plan_parser.add_argument("input", help="PCB snapshot JSON from export_pcb_snapshot.py")
     plan_parser.add_argument("--output", "-o", help="write plan JSON to this path")
-    plan_parser.add_argument("--layers", default="1,2", help="copper layers to process (default: 1,2)")
+    plan_parser.add_argument("--layers", default="1,2", help="copper layer ids to process, comma separated (default: 1,2; 6-layer example: 1,2,16)")
     plan_parser.add_argument("--length-factor", type=float, default=0.75, help="taper length beyond pad radius in multiples of pad diameter (default: 0.75)")
     plan_parser.add_argument("--clearance", type=float, default=6.5, help="minimum clearance to other-net copper in mil (default: 6.5)")
     plan_parser.add_argument("--max", type=int, default=400, help="maximum number of candidates (default: 400)")
@@ -1075,12 +1129,12 @@ def build_parser():
     apply_parser = subparsers.add_parser("apply", help="apply a teardrop plan to a live session")
     apply_parser.add_argument("input", help="teardrop plan JSON")
     apply_parser.add_argument("--session", required=True, help="lceda-pro session id")
-    apply_parser.add_argument("--project", help="path to the .eprj2 project (defaults to session path)")
+    apply_parser.add_argument("--project", help="path to the .eprj2/.eprj3 project (defaults to session path)")
     apply_parser.add_argument("--backup-dir", help="backup directory (default: <project dir>/backup)")
     apply_parser.add_argument("--created-out", help="write created fill record JSON to this path")
     apply_parser.add_argument("--allow-existing-drc", action="store_true", help="apply even when baseline DRC is not 0")
     apply_parser.add_argument("--keep-on-drc", action="store_true", help="keep fills even if DRC increases (not recommended)")
-    apply_parser.add_argument("--no-backup", action="store_true", help="skip the automatic .eprj2 backup (not recommended)")
+    apply_parser.add_argument("--no-backup", action="store_true", help="skip the automatic project backup (not recommended)")
     apply_parser.add_argument("--timeout", type=int, default=180000, help="invoke timeout in ms (default: 180000)")
     apply_parser.set_defaults(func=cmd_apply)
 

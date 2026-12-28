@@ -1,12 +1,14 @@
-# JLCEDA Pro V4.1.128 / V4.1.140 API 踩坑速查表
+# JLCEDA Pro V4.1.140 API 踩坑速查表
 
-> 适用：`HALF_OFFLINE` 半离线 + `lceda-pro.exe invoke`。V4.1.128 为基线，V4.1.140 的差异在对应行标注。使用任何 API 前先在此核对；客户端 `doc api` 输出与本表冲突时以客户端为准。
+> 适用：`HALF_OFFLINE` 半离线 + `lceda-pro.exe invoke`。V4.1.140 为当前基线，V4.1.128 为上一基线，API/CLI 差异见第五节。使用任何 API 前先在此核对；客户端 `doc api` 输出与本表冲突时以客户端为准。
 
 ## 一、会话 / 文档 / 环境
 
 | # | 错误/危险写法 | 后果 | 正确写法 |
 | :-: | :--- | :--- | :--- |
 | 1 | 重启后沿用旧 `sessionId` 或只调 `activateDocument` | `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | `open --path` 的返回值直接取 `value.sessionId`；`session list` 可能滞后或为空，仅作校验；操作前 `const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `activateDocument(tab)` |
+| 1b | V4.1.140 只查全局 `mode query`，或沿用旧的不带 `--session` 的 `mode switch` | 当前会话可能仍是 `ONLINE`/`OFFLINE`；`mode switch` 报参数错误；切换用户 GUI 窗口会返回 `MODE_SWITCH_LOCKED` | 用 `open --path <工程> --mode half_offline` 建立 CLI 会话；用 `mode query --session <sessionId>` 核验；`mode switch --session <sessionId> --target half_offline` 仅用于 CLI 打开的会话 |
+| 1c | 新建 CLI/headless 会话后立即调用 `openDocument` 或 DRC | `EXECUTION_ERROR`：“指定的主题消息在对应的画布内没有相关订阅” | 先轮询 `eda.dmt_Project.getCurrentProjectInfo()`，直到 `data.length > 0`，从 `data[0].pcb.uuid` 取目标 PCB；再 `openDocument`、等待短暂加载并激活。`scripts/check_pcb_drc_ratlines.js` 已内置该等待 |
 | 2 | 对已打开页面调 `waitForDocumentReady(tab, 30000)` | 白等 30s 超时 | 直接 `openDocument` + `activateDocument`；原理图再 `sch_Document.waitForAllDocsConsistent({timeoutMs:30000})`；PCB 无 `waitForAllDocsConsistent`，用短暂等待 + `save()` + 文件时间戳核验 |
 | 3 | `dmt_EditorControl.zoomToBoardOutline()` | `TypeError: is not a function` | `eda.pcb_Document.zoomToBoardOutline()`；原理图用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
 | 4 | 重启后 PCB 只见顶层 | 非激活层处于隐藏/单层显示 | `pcb_Layer.setInactiveLayerDisplayMode(0)` + `setInactiveLayerTransparency(0)` + `selectLayer(1)` + `pcb_Document.zoomToBoardOutline()` |
@@ -38,7 +40,7 @@
 
 | # | 错误/危险写法 | 后果 | 正确写法 |
 | :-: | :--- | :--- | :--- |
-| 21 | `pcb_Document.importChanges(pcbUuid)` 或空白 PCB 未设叠层/板框就布线 | 默认 `force=false` 静默不更新；新建 PCB 默认仅 2 层且无板框；用 `Line.create` 画板框层(`11`)报错 | 按冻结层数 `pcb_Layer.setTheNumberOfCopperLayers(targetLayers)`（`2` 或 `4` 层正片）；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**注意板内坐标 Y 全为负值 `[-H, 0]`**）；再 `importChanges(pcbUuid, true)` |
+| 21 | `pcb_Document.importChanges(pcbUuid)` 或空白 PCB 未设叠层/板框就布线 | 默认 `force=false` 静默不更新；新建 PCB 默认仅 2 层且无板框；用 `Line.create` 画板框层(`11`)报错；V4.1.140 的 `PCB_PrimitiveLine` / `Arc` 层类型已收窄为铜层 | 按冻结层数 `pcb_Layer.setTheNumberOfCopperLayers(targetLayers)`（`2` 或 `4` 层正片）；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**注意板内坐标 Y 全为负值 `[-H, 0]`**）；再 `importChanges(pcbUuid, true)` |
 | 21b | `pcb_Layer.getAllLayers().filter(l => l.type === 'SIGNAL')` 直接当启用铜层数 | 返回结果包含未启用的停用内层（`layerStatus === 0`），误判层数 | 必须同时过滤 `l.type === 'SIGNAL' && l.layerStatus === 1` |
 | 22 | `bool(pad.hole)` 判通孔 / 读 `pad.component` / 直接信 `pad.pad[1]` 当通孔宽度 | SOT-89 顶层贴片大焊盘带残留 `hole` 误判双面障碍；`pad.component` 为 `undefined`；**圆形通孔 `pad.pad` 返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是枚举码），当成 `1.7 mil` 窄缝会被布线直接横穿短路！** | 通孔唯一判据 `pad.layer === 12`；父器件用 `String(pad.primitiveId).startsWith(comp.primitiveId)`；**通孔尺寸必加修正：`if (w0 < 10 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63)`**；贴片 `rot % 180 ≈ 90` 宽高对调，非正交角度（如 `45°` 菱形主控）须转局部旋转坐标系求距 |
 | 23 | `pcb_MathPolygon.createPolygon` 传点对数组或末尾 `'Z'` | 返回 `undefined` | 一维命令数组 `[x0,y0,'L',x1,y1,...,x0,y0]`（首尾重合不加 `'Z'`）或 `['R',x,y,w,h,rot,r]` |
@@ -47,6 +49,7 @@
 | 26 | `pcb_Document.startAutoRouting` / `autoRouting` | 报 `top and bottom layer must be signal layers` 或 30 分钟仅 55% 且违规 | 禁用自动布线，自写几何受控布线器调 `pcb_PrimitiveLine.create` / `pcb_PrimitiveVia.create` |
 | 27 | 用 `pcb_PrimitivePolyline.create` 画铜层走线 | GUI 泪滴工具不识别（只认 Track 导线） | 铜层走线必须用 `pcb_PrimitiveLine.create` |
 | 28 | 差分对中间/细碎夹缝被灌入表层地铜 | 破坏 90Ω 阻抗、形成单极子铜须 | `pcb_PrimitiveRegion.create(layer, poly, [7] /* NO_POURS */, name, 8, false)` + `rebuildAllCopperRegions()` |
+| 28b | 把 `pcb_PrimitivePour.getAll()` 当实铜填充，或直接把 `pcb_PrimitivePoured` 的填充子路径当板级坐标算 20H | 覆铜边框与填充实体是两个图元类；子路径可能是局部/内部坐标，直接比较会得到错误 bbox 与错误 20H 结论 | 覆铜轮廓用 `pcb_PrimitivePour.getAll()` → `getState_ComplexPolygon().getSource()`；填充数量用 `pcb_PrimitivePoured.getAll()` → `getState_PourFills().length`；快照示例见 `scripts/export_pcb_snapshot.py` |
 
 ## 四、导出 / 截图 / 文件
 
@@ -56,8 +59,8 @@
 | 30 | 原理图 `getPngFile({resolution:{width:2800}})` | 超 60s 或 `bad filter type` | 宽度 `2000~2200`，`--timeout 120000`；用户编辑时不要导出 |
 | 31 | 调 `sys_FileSystem.saveFile(file)` 导出制造文件 | 弹原生保存框阻塞自动化 | JS 内 `new Uint8Array(await file.arrayBuffer())` 转 Base64 回传 Python 写盘 |
 | 32 | 按 UTF-8 + 逗号解析嘉立创 `BOM.csv`/`CPL.csv` | 乱码/列错 | 实为带 `FF FE` 头的 UTF-16LE + 制表符 `\t` |
-| 33 | 直接写 `.eprj2` | 损坏工程 | `.eprj2` 是 SQLite 3，只读可 `sqlite3.connect('file:...?mode=ro', uri=True)`，写入只走 EDA API + `save()` |
-| 34 | `save()` 返回 `true` 就认为落盘 | 在线/半离线都可能未真正落盘 | `os.stat` 核对 `.eprj2` 的 `st_mtime`/`st_size`，`getSplitScreenTree()` 全部 `isUnSaved === 0` |
+| 33 | 直接写 `.eprj2` 数据库，或在编辑器打开时手改 `.eprj3` 源文件 | `.eprj2` 可能损坏；`.eprj3` 与编辑器双向同步可能产生覆盖/竞态 | `.eprj2` 只读可 `sqlite3.connect('file:...?mode=ro', uri=True)`；`.eprj3` 源文件可只读审计并用 `lceda-pro format validate` 复核；本 Skill 的修改统一走 EDA API + `save()` |
+| 34 | `save()` 返回 `true` 就认为落盘 | 在线/半离线都可能未真正落盘 | `os.stat` 核对 `.eprj2` 文件或 `.eprj3` 工程源文件/索引的 `st_mtime`/`st_size`，`getSplitScreenTree()` 全部 `isUnSaved === 0` |
 | 35 | `pcb_MathPolygon.createPolygon` 画折线多边形后 `pcb_PrimitiveFill.create` 报 `Cannot read properties of undefined (reading 'primitiveId')` | 折线路径未显式闭合，Fill 内部取不到闭合面；`'R'`/`'CIRCLE'` 模式不触发 | 折线路径末尾追加首点：`[x0, y0, 'L', x1, y1, ..., x0, y0]` |
 | 36 | `lib_Footprint.getGeometry(fpUuid, "project")` 读取系统库封装 | 系统库封装返回 `null`，拿不到 `fullBBox`/焊盘 | 第二条参数必须传 `libraryUuid`：`lib_Footprint.getGeometry(fpUuid, libraryUuid)`；可先用 `lib_Footprint.get(fpUuid)` 取库 UUID（LCSC 系统库常用 `0819f05c4eef4c71ace90d822a990e87`）；字段不确定时先跑 `scripts/probe_eda_api.js` |
 | 37 | 只调 `pcb_Document.clearRouting()` 就认为旧走线清干净 | `clearRouting()` 主要清理导线/过孔，不保证清理铺铜、区域、填充和 Polyline；误删会丢板框 | 逐类遍历删除残留图元，**保留 `layer === 11` 的板框 Polyline**，最后 `rebuildAllCopperRegions()` + `save()` |
@@ -73,11 +76,36 @@
 | 47 | 假设 `checkDetailed({ includeGroups: true }).violations` 是分组对象或按 `groups` 读总数 | 当前版本 `violations` 是数组，`groups` 结构可能不存在，统计为 0 或报错 | 读 `Array.isArray(drc.violations)` 后按 `ruleName + errorType` 自行统计；总数看 `drc.totalCount` |
 | 48 | 假设 `layer === 11` 只有 1 条 Polyline（板框） | 强弱电隔离铣槽也画在 `layer 11`，会把合法槽误判为多余板框或删掉 | 区分主闭合外框与设计内槽；验收时要求“主外框 1 个 + 槽与设计一致”，不是无条件仅 1 条 |
 
-## 五、版本差异提醒（V4.1.140 实测补充）
+## 五、V4.1.140 相对 V4.1.128 的 API / CLI 变化
+
+> 核对来源：V4.1.140 客户端内置 `pro-api/0.3.112.ad720ead/api-types.schema.json` 与 V4.1.128 `pro-api/0.3.101.420b48f4/api-types.schema.json` 的结构化 diff，以及两版 `--help`。V4.1.140 的 `format-types.schema` 与 V4.1.128 完全相同（SHA-256 一致），无设计文件格式字段变化。
+
+### 5.1 CLI 变化
+
+- `open` 默认改为 headless；`--headless true` 仍是默认行为，需要可见窗口时用 `--no-headless`。
+- `open` 新增 `--mode <online|half_offline|offline>`，可直接为 CLI 会话指定运行模式；返回的 `mode` 是实际生效模式。
+- `mode` 改为会话级：`mode query --session <sessionId>` 读取会话模式；`mode switch --session <sessionId> --target ...` 只允许切换 CLI 打开的会话，用户 GUI 窗口返回 `MODE_SWITCH_LOCKED`，不再全局切换。
+- 新增 `extension install|uninstall|set-status` 命令（均需 `--session`）。
+- 本 Skill 推荐固定流程：`open --path <工程> --mode half_offline` → 取 `value.sessionId` → `mode query --session <id>` 确认 `HALF_OFFLINE`。
+
+### 5.2 API schema 变化（0.3.101 → 0.3.112）
+
+- 内置 API schema 的 `$defs` 由 723 增至 745：新增 23 个类型、移除 1 个类型（`TPCB_LayersOfLine`）。
+- `PCB_PrimitiveLine` / `PCB_PrimitiveArc` 的层参数和状态 getter 由 `TPCB_LayersOfLine` 收窄为 `TPCB_LayersOfCopper`；板框、丝印等非铜层几何改用 `PCB_PrimitivePolyline`。`PCB_PrimitivePolyline` 改用新增的 `TPCB_LayersOfPolyline`，其中仍包含 `layer 11` 板框；旧代码引用已移除的 `TPCB_LayersOfLine` 需相应替换。
+- 新增丝印颜色 API：`PCB_PrimitiveComponent.setSilkColor(primitiveIds, color)`（alpha）；`IPCB_PrimitiveComponent` / `IPCB_PrimitiveAttribute` / `IPCB_PrimitiveFill` 新增 `getState_SilkColor` / `setState_SilkColor`（组件侧为 alpha，属性/Fill 为 public）；对应 modify options 新增 `silkColor`（RGB HEX，`null` 恢复默认）。
+- 光追 3D 预览：`PCB_RayTracerEngine` 新增 `resumeRender`、`getMaterials`、`setMaterial`；`exportImage` 支持 `width` / `height` / `timeoutMs`；`getRenderConfigurations` 的返回值可能为 `null`。这些是 beta 接口，仅用于 3D 预览/材质，不替代 2D PCB 几何检查。
+- 新增 `SYS_DeviceStandardization`（alpha：`getPendingDevices` / `applyDevices`）及 18 个配套类型；新增 `SYS_FormatConversion.convertStepToObj`、`IPCB_PrimitivePoured.getState_Net`。
+- 网络类 / 等长组数据项新增 `mixed` 字段，用于表示组内成员网络特殊色不一致（`true` 时 `color` 为 `null`）；仅在读取对应分组数据时使用。
+- `EPCB_AutoRoutingCornerStyle` 与 `IPCB_AutoRoutingProps.cornerStyle` 已标记 deprecated：自动布线现仅支持 45°；本 Skill 仍禁用自动布线。
+- `SCH_PrimitiveWire.create` / `SCH_PrimitiveBus.create` 返回 `undefined` 表示创建失败（如非法多段线坐标组），调用后先判空；通信层无响应（超时）时仍抛异常。
+- 仍无原生泪滴创建 API；`getGerberFile` 的 `TearDrop` 导出开关不变。
+
+### 5.3 既有实测行为（V4.1.140 继续有效）
 
 - `sch_PrimitiveComponent.modify` 支持 `designator` 字段可改位号。
 - 修改属性/标签后需逐个 wait + get。
 - 标签存导线远端；`sch_PrimitiveWire.delete` 会连带删标签。
 - `pcb_PrimitivePad.getAll()` 返回对象无 `.component`、`parentPrimitiveId` 可用。
-- 泪滴：V4.1.128/4.1.140 均未开放原生一键泪滴 API；可用 GUI【工具 → 泪滴】（参数见 `pcb-rules.md` §6）或 `scripts/add_teardrops.py` 生成等效 `pcb_PrimitiveFill`；`getGerberFile` 图层枚举中存在 `"TearDrop"` 导出开关。
+- `pcb_Primitive.getPrimitiveBoardLine()` 仍为未实现，返回 `undefined`；找板框用 `pcb_PrimitivePolyline.getAll()` 过滤 `layer === 11`。
+- 泪滴：V4.1.140 未开放原生一键泪滴 API；可用 GUI【工具 → 泪滴】（参数见 `pcb-rules.md` §6）或 `scripts/add_teardrops.py` 生成等效 `pcb_PrimitiveFill`；`getGerberFile` 图层枚举中存在 `"TearDrop"` 导出开关。
 - 字段探查结论：`pcb_MathPolygon.createPolygon` 的 `'L'` 路径必须显式闭合（见 #35）；`lib_Footprint.getGeometry` 对系统库必须传 `libraryUuid`（见 #36）。

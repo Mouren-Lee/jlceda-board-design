@@ -30,6 +30,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import check_pcb_geom
+from rule_registry import get_threshold
+
+DEFAULT_CLEARANCE_MIL = float(get_threshold("offline_drc_clearance_mil", 6.0))
 
 
 def is_polygon_pad(p):
@@ -88,7 +91,7 @@ def pad_dist_pt(p, npad, x, y):
     return check_pcb_geom.dist_point_to_pad(x, y, npad)
 
 
-def check(snapshot, clr=6.0):
+def check(snapshot, clr=DEFAULT_CLEARANCE_MIL):
     tracks = snapshot.get("tracks", [])
     vias = snapshot.get("vias", [])
     pads = snapshot.get("pads", [])
@@ -188,7 +191,7 @@ def cluster(viol):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("snapshot")
-    ap.add_argument("--clearance", type=float, default=6.0, help="edge clearance in mil (conservative; JLC 0.152 mm ~= 5.984 mil)")
+    ap.add_argument("--clearance", type=float, default=DEFAULT_CLEARANCE_MIL, help="edge clearance in mil (conservative; JLC 0.152 mm ~= 5.984 mil)")
     ap.add_argument("--clusters", action="store_true")
     ap.add_argument("--top", type=int, default=60)
     ap.add_argument("--json", default=None)

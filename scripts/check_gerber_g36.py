@@ -29,6 +29,12 @@ import sys
 import zipfile
 from collections import defaultdict
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+import check_pcb_geom
+
 COPPER_EXT_MAP = {
     ".gtl": ("Top", 1),
     ".gbl": ("Bottom", 2),
@@ -88,6 +94,25 @@ def dist_point_to_poly(px, py, pts):
         d = dist_point_to_seg(px, py, x1, y1, x2, y2)
         if d < best:
             best = d
+    return best
+
+
+def dist_poly_to_pad(pts, pad):
+    """Exact minimum distance between a polygon and a normalized pad shape."""
+    if point_in_poly(pad["x"], pad["y"], pts):
+        return 0.0
+    best = float("inf")
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        d = check_pcb_geom.dist_seg_to_pad(
+            {"x1": x1, "y1": y1, "x2": x2, "y2": y2}, pad
+        )
+        if d < best:
+            best = d
+            if best <= 0.0:
+                return 0.0
     return best
 
 
@@ -274,8 +299,11 @@ def parse_g36_regions(gerber_text):
 
 
 def load_board_meta(meta_path):
-    with open(meta_path, "r", encoding="utf-8") as f:
-        meta = json.load(f)
+    if isinstance(meta_path, dict):
+        meta = meta_path
+    else:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
     if not isinstance(meta, dict):
         raise ValueError("board_meta.json root must be a JSON object")
     if "vias" not in meta or "pads" not in meta:
@@ -289,25 +317,10 @@ def load_board_meta(meta_path):
         vias.append({"net": str(v.get("net", "")).strip(), "x": float(v["x"]), "y": float(v["y"]), "r": r})
     pads = []
     for p in meta["pads"]:
-        layer = int(p.get("layer", 1))
-        if "w" in p and "h" in p:
-            w, h = float(p["w"]), float(p["h"])
-        elif isinstance(p.get("pad"), list) and len(p["pad"]) >= 3:
-            w, h = float(p["pad"][1]), float(p["pad"][2])
-        else:
-            w, h = 24.0, 24.0
-        if layer == TH_LAYER and (w < 10.0 or h < 10.0):
-            w = h = max(w, h, 63.0)
-        pads.append(
-            {
-                "id": p.get("id", ""),
-                "net": str(p.get("net", "")).strip(),
-                "layer": layer,
-                "x": float(p["x"]),
-                "y": float(p["y"]),
-                "outer_r": max(w, h) / 2.0,
-            }
-        )
+        pad = check_pcb_geom.normalize_pad(p)
+        pad["net"] = str(pad.get("net", "")).strip()
+        pad["outer_r"] = max(pad["w"], pad["h"]) / 2.0
+        pads.append(pad)
     return vias, pads
 
 
@@ -431,7 +444,9 @@ def analyze_gerber(
                     continue
                 if p["y"] < b[1] - reach or p["y"] > b[3] + reach:
                     continue
-                if dist_point_to_poly(p["x"], p["y"], pts) <= reach:
+                if dist_point_to_poly(p["x"], p["y"], pts) > reach:
+                    continue
+                if dist_poly_to_pad(pts, p) <= 6.0:
                     if is_cleared_by_subsequent_lpc(p["x"], p["y"], subsequent_clears):
                         continue
                     pads_by_net[p["net"] or "__UNNAMED__"] += 1

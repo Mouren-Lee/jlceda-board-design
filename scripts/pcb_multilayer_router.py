@@ -16,6 +16,9 @@ Safety & DFM guardrails:
   - Defaults to outer layers (1,2) and JLCPCB free standard via 24/12 mil
     (0.6/0.3 mm, hole=12, dia=24) to avoid inner power-plane fragmentation
     and <0.3mm small-drill surcharges (--allow-micro-via overrides hole<11.8).
+    Supports any even-layer stack: inner signal layers are allowed via explicit
+    --layers/--nets ids; inner layers cost more, and layers named as planes
+    (GND/PWR/VCC/VDD/...) cost the most so power/ground planes stay intact.
   - Blocks crystal nets (OSC*/XTAL*/PC14/PC15), differential pairs
     (USB_DP/DM, CANH/L, RS485*), and thin (<15 mil) main power rails by default
     (--allow-critical-nets overrides).
@@ -57,6 +60,7 @@ MAIN_POWER_RE = re.compile(
     r"vbat|vref[+\-a-z0-9_]*|vin|vout|vsys|avdd|dvdd|avcc|pvdd|pwr_?[a-z0-9_]*|"
     r"[+\-]?\d+([._]\d+)?v\d*[a-z]*|[+\-]?v\d+([._]\d+)?[a-z]*)$"
 )
+PLANE_LAYER_RE = re.compile(r"(?i)(gnd|agnd|pgnd|dgnd|vss|pwr|power|vcc|vdd|vbus|3v3|5v)")
 
 
 def validate_routing_target(net, width, hole, dia, allow_critical=False, allow_micro_via=False):
@@ -166,6 +170,32 @@ class Router:
         for c in snapshot.get("components", []):
             for pid in c.get("pad_ids", []):
                 self.pad_owner[pid] = c.get("designator")
+        self.layer_penalties = self._build_layer_penalties(snapshot)
+
+    def _build_layer_penalties(self, snapshot):
+        penalties = {}
+        for layer in snapshot.get("layers") or []:
+            if not isinstance(layer, dict):
+                continue
+            if layer.get("type") != "SIGNAL" or int(layer.get("layerStatus", 1)) != 1:
+                continue
+            try:
+                lid = int(layer.get("id"))
+            except (TypeError, ValueError):
+                continue
+            name = str(layer.get("name") or "")
+            if lid in (1, 2):
+                penalties[lid] = 38
+            elif PLANE_LAYER_RE.search(name):
+                penalties[lid] = 75
+            else:
+                penalties[lid] = 55
+        return penalties
+
+    def layer_penalty(self, layer):
+        if layer in self.layer_penalties:
+            return self.layer_penalties[layer]
+        return 55 if int(layer) >= 15 else 38
 
     # ---------- geometry ----------
     def to_grid(self, x, y):
@@ -525,7 +555,7 @@ class Router:
                     if (target_L, ix) in tree and (target_L, ix) not in center_cells and len(tree_dirs.get((target_L, ix), ())) >= 2:
                         # A via creates a circular pad at ix, making ix a valid round center!
                         pass
-                    layer_pen = 55 if target_L in (15, 16) else 38
+                    layer_pen = self.layer_penalty(target_L)
                     nid = (lj * CELLS + ix) * STATE_DIRS + NO_DIR
                     ng = g + layer_pen
                     if ng < dist[nid]:
@@ -785,7 +815,7 @@ def main():
     ap.add_argument("--net", default="")
     ap.add_argument("--pad", default="", help="D.N e.g. U1.16")
     ap.add_argument("--width", type=float, default=8.0)
-    ap.add_argument("--layers", default="1,2", help="allowed routing layers (default: 1,2; avoid slicing L16 power plane)")
+    ap.add_argument("--layers", default="1,2", help="allowed routing layers, comma-separated copper ids (default: 1,2; 6-layer signal example: 1,2,16)")
     ap.add_argument("--hole", type=float, default=12.0, help="via drill diameter in mil (default: 12.0 = 0.3mm free standard)")
     ap.add_argument("--dia", type=float, default=24.0, help="via outer diameter in mil (default: 24.0 = 0.6mm free standard)")
     ap.add_argument("--exclude-via", default="")

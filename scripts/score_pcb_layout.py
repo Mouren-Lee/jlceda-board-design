@@ -1,6 +1,6 @@
 """Heuristic layout score for a JLCEDA PCB snapshot JSON.
 
-This is a deterministic review aid built from the exported .eprj2 snapshot. It
+This is a deterministic review aid built from an exported .eprj2/.eprj3 snapshot. It
 is not the CuMind V11 model score and must not replace geometry checks,
 native DRC, or ratline verification.
 
@@ -21,8 +21,11 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 try:
-    from check_pcb_geom import check_pcb_geometry, select_board_bbox
+    import check_pcb_geom
+    check_pcb_geometry = check_pcb_geom.check_pcb_geometry
+    select_board_bbox = check_pcb_geom.select_board_bbox
 except ImportError:
+    check_pcb_geom = None
     check_pcb_geometry = None
     select_board_bbox = None
 
@@ -244,7 +247,8 @@ def analyze_modular_cohesion(components, pads):
     }
 
 
-def score_layout(snapshot):
+def score_layout(snapshot, thresholds=None):
+    thresholds = thresholds or {}
     components = snapshot.get("components", [])
     pads = snapshot.get("pads", [])
     tracks = snapshot.get("tracks", [])
@@ -296,8 +300,33 @@ def score_layout(snapshot):
         + 0.10 * via_score
         + 0.10 * outline_score
     )
+    geometry_kwargs = {}
+    if check_pcb_geometry is not None and check_pcb_geom is not None:
+        geometry_kwargs = {
+            "via_smd_min": float(
+                thresholds.get("via_smd_edge_min_mil", check_pcb_geom.VIA_SMD_MIN_MIL)
+            ),
+            "min_clearance": float(
+                thresholds.get(
+                    "planning_clearance_mil", check_pcb_geom.PLANNING_CLEARANCE_MIL
+                )
+            ),
+            "pour_20h_min": float(
+                thresholds.get(
+                    "pour_20h_pullback_min_mil", check_pcb_geom.POUR_20H_MIN_MIL
+                )
+            ),
+            "via_drill_min": float(
+                thresholds.get("via_drill_min_mil", check_pcb_geom.VIA_DRILL_MIN_MIL)
+            ),
+            "via_annular_min": float(
+                thresholds.get(
+                    "via_annular_ring_min_mil", check_pcb_geom.VIA_ANNULAR_DIFF_MIN_MIL
+                )
+            ),
+        }
     geometry = (
-        check_pcb_geometry(snapshot)
+        check_pcb_geometry(snapshot, **geometry_kwargs)
         if check_pcb_geometry is not None
         else {"passed": None, "summary": {"total_errors": 0}, "errors": []}
     )
@@ -331,13 +360,18 @@ def score_layout(snapshot):
     if geometry_errors:
         findings.append(f"GEOMETRY_ERRORS={geometry_errors}")
 
+    grade_a = float(thresholds.get("layout_score_grade_a_min", 85.0))
+    grade_b = float(thresholds.get("layout_score_review_min", 70.0))
+    grade_c = float(thresholds.get("layout_score_grade_c_min", 55.0))
+    grade = "A" if score >= grade_a else "B" if score >= grade_b else "C" if score >= grade_c else "D"
+
     return {
         "kind": "heuristic-layout-score",
         "version": 2,
         "score": round(score, 2),
         "base_score": round(base_score, 2),
         "geometry_factor": round(geometry_factor, 4),
-        "grade": "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 55 else "D",
+        "grade": grade,
         "score_basis": {
             "completion": round(0.35 * completion_score * 100, 2),
             "alignment": round(0.15 * alignment_score * 100, 2),

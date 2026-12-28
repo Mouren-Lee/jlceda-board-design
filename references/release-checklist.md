@@ -2,7 +2,9 @@
 
 只有以下 8 项全部绿灯，才能向用户报告"可直接打板"。报告时附上每项实测数字。涉及 EMC、拼板、接口或安规的项目，还须同时通过文末“补充检查”；补充检查不替代上面 8 项硬门禁。
 
-- [ ] **1. 落盘无未保存项**：`getSplitScreenTree()` 中所有原理图与 PCB 标签页 `isUnSaved === 0`；磁盘 `.eprj2` 的 `st_mtime`/`st_size` 在最后一次 `save()` 后已更新；已做阶段备份。
+> `scripts/pcb_review.py` 生成的 `pcb_review.json` / `pcb_review.html` 是本 CheckList 的证据索引和覆盖边界记录；可用 `--native-drc` 和 `--gerber` 接入对应实测结果，但仍**不能替代**下面 8 项，尤其不能替代第 7 项制造包完整性与导出时序核验。报告中的 `local_gates_passed` 不是打板放行结论。
+
+- [ ] **1. 落盘无未保存项**：`getSplitScreenTree()` 中所有原理图与 PCB 标签页 `isUnSaved === 0`；磁盘 `.eprj2` 文件或 `.eprj3` 工程源文件/索引的 `st_mtime`/`st_size` 在最后一次 `save()` 后已更新；已做阶段备份（`.eprj3` 为整个目录备份）。
 - [ ] **2. 原理图分区版面、三级连线与 PCB 网表 100% 一致**：原理图已按功能划分为彩色虚线圆角框 + 编号标题 + 设计备注框（≥20 器件已扩 A3，输入接口左置顺向流），同区电路实线直连、电源/地全部采用带竖直引线的标准 `Power/Ground` 图形符号（**0 悬空残桩线、0 上排 GND 刺穿下排电源母线、阻容及 `SW/JP/Y` 全品类位号无压线/压脚号**，已通过 PNG 8 项视觉自检）；原理图与 PCB 导出的 `JLCEDA` JSON 网表逐网络、逐引脚比对 **0 差异**，且 `pcb_PrimitiveComponent.getAll().length` 与原理图器件数一致；有意悬空引脚全部标 NC；`sch_Drc.check` = `[]`；无器件重叠。
 - [ ] **3. 对应层数 DRC 0 违规 & 0 飞线**：按板卡实际层数（4 层切 `JLCPCB Capability(Multiple Layers Board)`，2 层切双层板规则）调用 `overwriteCurrentRuleConfiguration(targetCfg.config)`，确认 `pcb_Drc.checkDetailed` 的 `totalCount === 0`、`getRatlines({limit:500}).total === 0`；逐类统计 `violations`，确认 `copperThickness1oz`、`otherClearance`、`Common` 均为 0；板框层 `layer === 11` 有 1 个主闭合外框，若设计含强弱电隔离铣槽则槽数与图纸一致（不能把合法槽误判为多余板框）。
 - [ ] **4. 走线几何与工艺门禁全 0（`check_pcb_geom.py --clearance 6.0` 实测 `total_errors === 0`）与功率/过孔工艺达标**：0 非 45° 歪线、0 直角（85°~95°）、0 锐角酸角（< 85°）、0 非 135° 拐角（含 T/十字交点）、**0 盘中孔（Via-in-Pad）与 0 贴盘过孔（全部同网/异网过孔距 SMD 焊盘边缘 ≥ 8.0 mil 且内部过孔盖油——原生 DRC 不查同网盘中孔，必须跑 `check_pcb_geom.py` 硬验！）**；异网铜距以原生 DRC 为准（离线 `--clearance 6.0` 同步为 0）；过孔钻孔 `≥ 0.30 mm (≈11.8 mil)` 免小孔附加费、铜环差 `outer - drill ≥ 0.20 mm (≈7.8 mil)`；晶振及其负载电容同在顶层 `L1` 且 `0` 过孔、投影区无异网穿线；USB 差分同层紧耦合对称且设 `NO_POURS`；4 层板内电层 `L15/L16` 独立内缩 `≥ 0.80~1.0 mm (≈31.4~40 mil)` 且 `L16` 电源平面未被大批信号线切碎；功率走线满足峰值载流（1 oz 外层 1A ≥ 35~40 mil，0.5A ≥ 20~25 mil）。
@@ -40,7 +42,7 @@ const targetLayers = 4; // 按实际板卡填 2 或 4
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
 const targetCfg = targetLayers === 4
   ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-  : cfgs.find(c => /2\s*Layers|Single.*Double|Double/i.test(c.name));
+  : cfgs.find(c => /2\s*Layers|Two\s*Layers|Single.*Double|Double/i.test(c.name));
 if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，中止 DRC 避免误用默认规则`);
 await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config);
 const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
@@ -59,12 +61,16 @@ const schDrc = await eda.sch_Drc.check(false, false, true); // []
 ```powershell
 # 4) 离线验收尺子（原理图 6 断言 / PCB 几何与工艺门禁 / Gerber G36 死铜）
 python scripts/check_eprj2.py Project/<工程>.eprj2 --json
+python scripts/check_eprj3.py Project/<工程>.eprj3 --json
 python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --session <sessionId> --output tmp/pcb_snapshot.json
+python scripts/export_pcb_snapshot.py Project/<工程>.eprj3 --session <sessionId> --output tmp/pcb_snapshot.json
+python scripts/export_manufacture.py Project/<工程>.eprj2 --output-dir manufacture
 python scripts/check_sch_graph.py tmp/sch_plan.json
 python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json
 python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.0
 python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
 python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/pcb_snapshot.json --min-vias 2  # 若已加泪滴（GUI 或 add_teardrops.py）追加 --expect-teardrops
+python scripts/pcb_review.py tmp/pcb_snapshot.json --gerber manufacture/Gerber.zip --expect-teardrops --output-json tmp/pcb_review.json --output-html tmp/pcb_review.html
 ```
 
 ## 交付报告应包含的数字

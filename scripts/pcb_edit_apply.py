@@ -121,8 +121,8 @@ def main():
     ap.add_argument("--out-js", default=None)
     ap.add_argument("--pcb-uuid", default=None, help="target PCB document UUID (defaults to snapshot board.uuid)")
     ap.add_argument("--replace-nets", default="", help="comma-separated nets to rip up before adding plan geometry")
-    ap.add_argument("--clearance", type=float, default=6.0)
-    ap.add_argument("--via-smd-min", type=float, default=8.0, help="min via-to-SMD solder-mask bridge in mil (default: 8.0)")
+    ap.add_argument("--clearance", type=float, default=pcb_offline_drc.DEFAULT_CLEARANCE_MIL)
+    ap.add_argument("--via-smd-min", type=float, default=check_pcb_geom.VIA_SMD_MIN_MIL, help="min via-to-SMD solder-mask bridge in mil (default: 8.0)")
     ap.add_argument("--via-drill-min", type=float, default=None, help="min via drill diameter in mil (default: 11.8 ≈ 0.30mm; 0 disables)")
     ap.add_argument("--via-annular-min", type=float, default=None, help="min via (outer - drill) in mil (default: 7.8 ≈ 0.20mm)")
     ap.add_argument("--pour-20h-min", type=float, default=check_pcb_geom.POUR_20H_MIN_MIL, help="min inner-layer pour pullback in mil (default: 31.4 ≈ 0.80mm)")
@@ -202,7 +202,7 @@ def main():
         g_before = check_pcb_geom.check_pcb_geometry(
             snap,
             via_smd_min=a.via_smd_min,
-            min_clearance=max(a.clearance, 6.0),
+            min_clearance=max(a.clearance, check_pcb_geom.FINAL_CLEARANCE_MIL),
             pour_20h_min=a.pour_20h_min,
             via_drill_min=eff_drill_min,
             via_annular_min=eff_annular_min,
@@ -210,7 +210,7 @@ def main():
         g_after = check_pcb_geom.check_pcb_geometry(
             new_snap,
             via_smd_min=a.via_smd_min,
-            min_clearance=max(a.clearance, 6.0),
+            min_clearance=max(a.clearance, check_pcb_geom.FINAL_CLEARANCE_MIL),
             pour_20h_min=a.pour_20h_min,
             via_drill_min=eff_drill_min,
             via_annular_min=eff_annular_min,

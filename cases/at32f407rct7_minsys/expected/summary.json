@@ -1,0 +1,71 @@
+{
+  "schema": "jlceda-case-summary-v1",
+  "case": "at32f407rct7_minsys",
+  "input_sha256": "9cebde1d5b00615bebb3974414bcc51241cffc1a2530d13a64ed9e7d901fc346",
+  "counts": {
+    "components": 12,
+    "pads": 35,
+    "tracks": 14,
+    "vias": 4,
+    "nets": 13
+  },
+  "delivery_status": "review_required",
+  "hard_gate_status": "pass",
+  "geometry": {
+    "total_errors": 0,
+    "non_oct": 0,
+    "right_angles_85_95": 0,
+    "acute_angles_lt_85": 0,
+    "other_angles_lt_135": 0,
+    "via_smd_violations": 0,
+    "via_drill_violations": 0,
+    "via_annular_violations": 0,
+    "clearance_violations": 0,
+    "pour_20h_violations": 0
+  },
+  "offline_drc": 0,
+  "layout_score": {
+    "score": 94.17,
+    "grade": "A"
+  },
+  "advisory": {
+    "fragment_count": 0,
+    "long_diagonal_count": 1,
+    "unsplit_t_count": 0,
+    "dangling_stub_count": 26,
+    "component_passthrough_count": 0,
+    "parallel_redundant_count": 0,
+    "pad_exit_candidate_count": 0,
+    "return_via_candidate_count": 0
+  },
+  "rules": {
+    "GEO-09-POUR-20H": {
+      "status": "pass",
+      "observed": 0
+    },
+    "DRC-01-NATIVE": {
+      "status": "not_applicable",
+      "observed": null
+    },
+    "LAYOUT-00-SCORE": {
+      "status": "pass",
+      "observed": 94.17
+    },
+    "ROUTE-ADV-02-LONG-DIAGONAL": {
+      "status": "fail",
+      "observed": 1
+    },
+    "ROUTE-ADV-04-DANGLING-STUB": {
+      "status": "fail",
+      "observed": 26
+    },
+    "ROUTE-ADV-07-PAD-EXIT": {
+      "status": "pass",
+      "observed": 0
+    },
+    "ROUTE-ADV-08-RETURN-VIA": {
+      "status": "pass",
+      "observed": 0
+    }
+  }
+}

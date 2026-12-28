@@ -28,18 +28,31 @@ Notes:
 import argparse
 import json
 import math
+import os
 import sys
 from collections import defaultdict
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+try:
+    from rule_registry import get_threshold
+except ImportError:
+    def get_threshold(name, default=None):
+        return default
+
 TH_LAYER = 12
-ANGLE_MIN_DEG = 134.5
-OCT_TOL_MIL = 0.1
-CENTER_EXEMPT_MIL = 1.5
-TJUNC_TOL_MIL = 0.15
+ANGLE_MIN_DEG = float(get_threshold("angle_min_deg", 134.5))
+OCT_TOL_MIL = float(get_threshold("segment_oct_tolerance_mil", 0.1))
+CENTER_EXEMPT_MIL = float(get_threshold("vertex_center_exempt_mil", 1.5))
+TJUNC_TOL_MIL = float(get_threshold("t_junction_tolerance_mil", 0.15))
 # Metric-aligned defaults: 0.80 mm = 31.496 mil; 0.30 mm = 11.811 mil; 0.50-0.30 = 0.20 mm = 7.874 mil
-POUR_20H_MIN_MIL = 31.4
-VIA_DRILL_MIN_MIL = 11.8
-VIA_ANNULAR_DIFF_MIN_MIL = 7.8
+POUR_20H_MIN_MIL = float(get_threshold("pour_20h_pullback_min_mil", 31.4))
+VIA_DRILL_MIN_MIL = float(get_threshold("via_drill_min_mil", 11.8))
+VIA_ANNULAR_DIFF_MIN_MIL = float(get_threshold("via_annular_ring_min_mil", 7.8))
+VIA_SMD_MIN_MIL = float(get_threshold("via_smd_edge_min_mil", 8.0))
+PLANNING_CLEARANCE_MIL = float(get_threshold("planning_clearance_mil", 6.5))
+FINAL_CLEARANCE_MIL = float(get_threshold("final_clearance_mil", 6.0))
 
 
 def quant(x, y):
@@ -268,6 +281,52 @@ def select_board_bbox(outlines):
             best_area = area
             best = bb
     return best
+
+
+def _polygon_sources(value):
+    """Flatten a JLCEDA single/complex polygon source into single polygon arrays."""
+    if isinstance(value, dict):
+        for key in ("source", "polygon", "points"):
+            if key in value:
+                return _polygon_sources(value[key])
+        return []
+    if not isinstance(value, (list, tuple)) or not value:
+        return []
+    if polygon_bbox(value) is not None:
+        return [value]
+    sources = []
+    for item in value:
+        sources.extend(_polygon_sources(item))
+    return sources
+
+
+def pour_polygons(pour):
+    """Return all single-polygon source arrays from a snapshot pour record."""
+    if not isinstance(pour, dict):
+        return []
+    sources = []
+    fills = pour.get("fills")
+    if isinstance(fills, list):
+        for fill in fills:
+            raw = fill.get("source", fill.get("polygon")) if isinstance(fill, dict) else fill
+            if raw is not None:
+                sources.extend(_polygon_sources(raw))
+    if not sources and pour.get("polygon") is not None:
+        sources.extend(_polygon_sources(pour.get("polygon")))
+    return sources
+
+
+def pour_bbox(pour):
+    """Return the union bbox of all poured fills in mil, or None."""
+    boxes = [box for box in (polygon_bbox(source) for source in pour_polygons(pour)) if box]
+    if not boxes:
+        return None
+    return (
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    )
 
 
 def to_pad_local(px, py, pad):
@@ -556,8 +615,8 @@ def split_same_net_intersections(tracks):
 
 def check_pcb_geometry(
     data,
-    via_smd_min=8.0,
-    min_clearance=6.5,
+    via_smd_min=VIA_SMD_MIN_MIL,
+    min_clearance=PLANNING_CLEARANCE_MIL,
     pour_20h_min=POUR_20H_MIN_MIL,
     via_drill_min=VIA_DRILL_MIN_MIL,
     via_annular_min=VIA_ANNULAR_DIFF_MIN_MIL,
@@ -803,12 +862,12 @@ def check_pcb_geometry(
     pours = data.get("pours") or []
     inner_pours = [
         pr for pr in pours
-        if isinstance(pr, dict) and int(pr.get("layer", 0) or 0) in (15, 16)
+        if isinstance(pr, dict) and int(pr.get("layer", 0) or 0) >= 15
     ]
     if inner_pours:
         if not outlines:
             pour_errors.append(
-                "[POUR-20H-OUTLINE] L15/L16 inner-layer pours exist but 'outline' is missing or empty for 20H check"
+                "[POUR-20H-OUTLINE] inner-layer pours (L15+) exist but 'outline' is missing or empty for 20H check"
             )
         else:
             board_bb = select_board_bbox(outlines)
@@ -821,7 +880,7 @@ def check_pcb_geometry(
                 for pr in inner_pours:
                     pl = int(pr.get("layer", 0) or 0)
                     pname = pr.get("name") or pr.get("net") or f"L{pl}"
-                    pbb = polygon_bbox(pr.get("polygon"))
+                    pbb = pour_bbox(pr)
                     if pbb is None:
                         pour_errors.append(
                             f"[POUR-20H-PARSE] L{pl} pour {pname} polygon could not be parsed for 20H check"
@@ -872,11 +931,11 @@ def check_pcb_geometry(
 def main():
     parser = argparse.ArgumentParser(description="Check PCB geometry, via-in-pad, drill/annular size, and 20H pullback rules.")
     parser.add_argument("input_json", help="Path to PCB geometry JSON (mil)")
-    parser.add_argument("--via-smd-min", type=float, default=8.0, help="Min via-to-SMD edge distance in mil (default: 8.0)")
+    parser.add_argument("--via-smd-min", type=float, default=VIA_SMD_MIN_MIL, help="Min via-to-SMD edge distance in mil (default: 8.0)")
     parser.add_argument("--via-drill-min", type=float, default=VIA_DRILL_MIN_MIL, help="Min via drill diameter in mil (default: 11.8 ≈ 0.30mm; 0 disables)")
     parser.add_argument("--via-annular-min", type=float, default=VIA_ANNULAR_DIFF_MIN_MIL, help="Min via (outer - drill) in mil (default: 7.8 ≈ 0.20mm; 0 disables)")
-    parser.add_argument("--pour-20h-min", type=float, default=POUR_20H_MIN_MIL, help="Min inner-layer (L15/L16) pour pullback in mil (default: 31.4 ≈ 0.80mm)")
-    parser.add_argument("--clearance", type=float, default=6.5, help="Min foreign-net copper clearance in mil (default: 6.5)")
+    parser.add_argument("--pour-20h-min", type=float, default=POUR_20H_MIN_MIL, help="Min inner-layer (L15+) pour pullback in mil (default: 31.4 ≈ 0.80mm)")
+    parser.add_argument("--clearance", type=float, default=PLANNING_CLEARANCE_MIL, help="Min foreign-net copper clearance in mil (default: 6.5)")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     args = parser.parse_args()
 

@@ -106,6 +106,7 @@
 | 4 | 过孔离贴片焊盘阻焊桥（**严禁无塞孔盘中孔 Via-in-Pad！**） | `dist(via_center, SMD_rect) - R_via ≥ 8.0 mil`（**同网亦绝不豁免！** JLCEDA 原生 DRC 对同网盘中孔不报错，但标准无塞孔工艺下会导致回流焊锡膏顺孔漏空虚焊/立碑，或被板厂加收 ¥100+ 树脂塞孔 VIPPO 费） | 保住绿油阻焊桥，杜绝偷锡虚焊与盘中孔天价工艺费 |
 | 5 | 异网铜皮安全净距与免费过孔孔径底线 | 线-盘、线-线、线-孔边缘净距 `≥ 6.5 ~ 7.0 mil`；常规过孔 **`24/12 mil (0.6/0.3 mm)`**，紧凑处缩外径至 **`20/12 mil (0.5/0.3 mm)`**（**孔径保持 `≥ 12 mil / 0.3 mm` 免嘉立创小孔费**，无特殊高密 BGA 禁用 `16/8 mil`） | 保证 DRC 一次 0 报错且零特殊小孔附加费 |
 
+- **焊盘出线复核（RT-32）**：SMD 矩形/长圆焊盘按本地长轴、从短边中心出线；斜出、侧出、偏心、出盘后未留 `0.20 mm` 直段即转弯列为 `ROUTE-ADV-07-PAD-EXIT` 候选（P2），须结合封装方向与局部铜形复核。
 - **性能**：A* 障碍物网格只对每个焊盘/线段/过孔在其局部膨胀包围盒内光栅化，不要每网络遍历全板网格（38 网络可从 9 分半降到 ~18 秒）。
 - **两级路由器与网格分工**：
   - 实际跨层、多端整网与单焊盘局部接回统一使用 **`scripts/pcb_multilayer_router.py`（默认 `2 mil` 精细网格 + 按行窄带栅格化，单网 `<1s`，内置晶振/差分/细电源保护网拦截、纯 `135°` 角度约束与 `≥8.0 mil` 避盘中孔）**，详见 `pcb-drc-cleanup-playbook.md` §3–§4；
@@ -157,15 +158,15 @@
 ## 6. 泪滴（Teardrop）：三条路径按版本与场景择一执行
 
 1. **路径 A（未来版本开放官方原生泪滴 API 时 —— 首选）**：
-   - `V4.1.128 / V4.1.140` 暂未开放原生泪滴创建 API（仅 `getGerberFile` 图层枚举含 `"TearDrop"` 导出开关）；
+   - `V4.1.140`（V4.1.128 同样）暂未开放原生泪滴创建 API（仅 `getGerberFile` 图层枚举含 `"TearDrop"` 导出开关）；
    - 若升级客户端后通过 `scripts/probe_eda_api.js`（`nativeTeardropApis` 字段）或 `lceda-pro doc api` 核实官方已提供可用的原生泪滴生成/移除 API，**直接调用官方原生 API（圆弧、仅圆形焊盘/过孔、开启 DRC 避让），不再使用下方 `Fill` 兜底脚本**。
 2. **路径 B（当前无原生 API 版本的全自动 CLI 流程 —— `scripts/add_teardrops.py`）**：
    - **原理**：筛选圆形过孔与圆形通孔焊盘，对接入圆心的同网络外层走线按「焊盘圆 + 走线端截面」凸包生成同网络实心 `pcb_PrimitiveFill`（直线切线泪滴，在导出 Gerber RS-274X 中与原生泪滴同为 `%LPD*% G36..G37` 实心铜皮，制版物理等效；自动跳过全部矩形/长圆贴片焊盘防立碑）。
-   - **标准执行与回退**（写前自动备份 `.eprj2` 到 `backup/`，原地修改，独立 `invoke` 复检 DRC 并自动剔除个别违规 Fill 或回滚）：
+   - **标准执行与回退**（写前自动备份 `.eprj2` 文件或整个 `.eprj3` 工程目录，原地修改，独立 `invoke` 复检 DRC 并自动剔除个别违规 Fill 或回滚）：
      ```powershell
-     python scripts/export_pcb_snapshot.py <project.eprj2> --output tmp/pcb_snapshot.json
+     python scripts/export_pcb_snapshot.py <project.eprj2|project.eprj3> --output tmp/pcb_snapshot.json
      python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json
-     python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <project.eprj2>
+     python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <project.eprj2|project.eprj3>
      # 后续如需改线，必须先回退静态泪滴 Fill：
      python scripts/add_teardrops.py remove tmp/teardrop_plan.created.json --session <sessionId>
      ```
@@ -177,7 +178,7 @@
      const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
      const targetCfg = targetLayers === 4
        ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-       : cfgs.find(c => /2\s*Layers|Single.*Double|Double/i.test(c.name));
+  : cfgs.find(c => /2\s*Layers|Two\s*Layers|Single.*Double|Double/i.test(c.name));
      if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置`);
      await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config);
      await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
@@ -190,7 +191,7 @@
 - `preserveSilos: false` 只删"0 焊盘且 0 过孔"的纯悬浮块，**不删**：差分线之间/芯片底下的单孔铜舌；仅靠 1 根十字热焊盘辐条挂在末端、0 过孔的碎铜须（300~2500 mil²）；面积大但仅 1 颗过孔接地的局部铜岛。
 - **扫描流程**：
   1. 解析 Gerber ZIP 的 `GTL / GBL / G1 / G2` 中 `G36 ... G37` 真实铜皮多边形（面积 `> 250 mil²`）；
-  2. 对每个多边形统计落入或接触（同网过孔/焊盘）的数量：
+  2. 对每个多边形统计落入或接触（同网过孔/焊盘）的数量；焊盘接触按 `check_pcb_geom.normalize_pad / dist_seg_to_pad` 的精确形状距离判定（RECT/OVAL/ELLIPSE/CIRCLE，支持旋转），长圆焊盘不得用外接圆近似，否则会把相距十余 mil 的异网焊盘误判为混网铜区：
      - 死胡同铜须 → 在对应层包围盒 `pcb_PrimitiveRegion.create(layer, poly, [7], name, 8, false)` 加禁铺区清除；
      - 需保留的局部 GND 铜块 → 在远端自动计算满足安全间距的第 2 颗 **外径 24 / 孔径 12 mil** GND 缝合过孔，实现 `100%` 覆铜块 `≥ 2` 颗过孔双点缝合。
   3. **跨层唤醒**：通孔贯穿全层，给顶层单孔铜块补第 2 颗 GND 过孔时，底层原本因 0 过孔被隐藏的走线夹缝会被"唤醒"灌出新的单孔碎铜。闭环：补孔 → `rebuildAllCopperRegions()` → 重新导出 Gerber 复扫 → 背面碎缝补 `NO_POURS` → 再重铺复扫（两轮迭代）。

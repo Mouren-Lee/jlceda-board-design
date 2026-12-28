@@ -1,0 +1,27 @@
+name: Offline Validation
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline-validation:
+    name: Offline validation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile helper scripts
+        run: python -m compileall -q scripts
+      - name: Run registry and review unit tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+      - name: Run offline regression cases
+        run: python tests/run_cases.py
+      - name: Verify reproducible case archive
+        run: python cases/at32f407rct7_minsys/verify.py

@@ -10,6 +10,8 @@ metadata, and nearby .epro2 backups. It never writes to the project file.
 The design payload is stored in history_data.dataStr and is not exposed as a
 plain design JSON by the current schema. Full PCB geometry and layout scoring
 therefore require an .epro2 backup or a supported EDA export.
+
+For .eprj3 folder projects use scripts/check_eprj3.py instead.
 """
 import argparse
 import base64
@@ -197,6 +199,15 @@ def document_summary(structure):
 def check_project(project_path, scan_backup=True):
     errors = []
     warnings = []
+    if project_path.suffix.lower() == ".eprj3":
+        return {
+            "path": str(project_path),
+            "passed": False,
+            "warnings": warnings,
+            "errors": [
+                "[FORMAT] .eprj3 is a folder project; use scripts/check_eprj3.py"
+            ],
+        }
     if not project_path.is_file():
         return {
             "path": str(project_path),

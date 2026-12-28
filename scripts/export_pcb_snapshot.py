@@ -1,7 +1,7 @@
-"""Export a read-only PCB geometry snapshot from a JLCEDA Pro .eprj2 project.
+"""Export a read-only PCB geometry snapshot from a JLCEDA Pro .eprj2/.eprj3 project.
 
 Usage:
-    python scripts/export_pcb_snapshot.py <project.eprj2> [--session <id>]
+    python scripts/export_pcb_snapshot.py <project.eprj2|project.eprj3> [--session <id>]
         [--output tmp/pcb_snapshot.json] [--visible] [--timeout 180000]
 
 The exporter opens the project through lceda-pro and invokes the read-only PCB
@@ -24,7 +24,12 @@ DEFAULT_EXE = r"D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe"
 JS_SOURCE = r"""
 const plain = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
 const requestedBoard = (__CLI__.args && __CLI__.args.board) || null;
-const projectReady = await eda.dmt_Project.waitForReady(undefined, 60000);
+let projectReady = false;
+const readyDeadline = Date.now() + 60000;
+while (!projectReady && Date.now() < readyDeadline) {
+  projectReady = await eda.dmt_Project.waitForReady(undefined, 2000);
+  if (!projectReady) await new Promise((resolve) => setTimeout(resolve, 250));
+}
 if (!projectReady) {
   throw new Error("Project tree did not become ready");
 }
@@ -53,8 +58,9 @@ const components = await eda.pcb_PrimitiveComponent.getAll();
 const layers = await eda.pcb_Layer.getAllLayers();
 const nets = await eda.pcb_Net.getAllNets();
 const polylines = await eda.pcb_PrimitivePolyline.getAll();
-let pours = [], regions = [], fills = [], strings = [];
-try { pours = (await eda.pcb_PrimitivePour.getAll()) || []; } catch (e) {}
+let pourBorders = [], poureds = [], regions = [], fills = [], strings = [];
+try { pourBorders = (await eda.pcb_PrimitivePour.getAll()) || []; } catch (e) {}
+try { poureds = (await eda.pcb_PrimitivePoured.getAll()) || []; } catch (e) {}
 try { regions = (await eda.pcb_PrimitiveRegion.getAll()) || []; } catch (e) {}
 try { fills = (await eda.pcb_PrimitiveFill.getAll()) || []; } catch (e) {}
 try { strings = (await eda.pcb_PrimitiveString.getAll()) || []; } catch (e) {}
@@ -82,6 +88,53 @@ for (const component of (components || [])) {
     pad_ids: padIds,
   });
 }
+
+const pourFillCounts = new Map();
+for (const poured of (poureds || [])) {
+  let fillCount = 0;
+  try {
+    fillCount = poured.getState_PourFills
+      ? (poured.getState_PourFills() || []).length
+      : 0;
+  } catch (error) {
+    fillCount = 0;
+  }
+  const pourId = poured.getState_PourPrimitiveId
+    ? poured.getState_PourPrimitiveId()
+    : null;
+  if (pourId) {
+    pourFillCounts.set(pourId, (pourFillCounts.get(pourId) || 0) + fillCount);
+  }
+}
+
+const pourRows = (pourBorders || []).map((pour) => {
+  let polygon = null;
+  try {
+    const complexPolygon = pour.getState_ComplexPolygon
+      ? pour.getState_ComplexPolygon()
+      : null;
+    polygon = complexPolygon && typeof complexPolygon.getSource === "function"
+      ? plain(complexPolygon.getSource())
+      : plain(complexPolygon);
+  } catch (error) {
+    polygon = null;
+  }
+  const pourId = pour.getState_PrimitiveId
+    ? pour.getState_PrimitiveId()
+    : (pour.primitiveId ?? null);
+  return {
+    id: pourId,
+    name: pour.getState_PourName ? pour.getState_PourName() : (pour.name ?? ""),
+    net: pour.getState_Net ? pour.getState_Net() : (pour.net ?? ""),
+    layer: pour.getState_Layer ? pour.getState_Layer() : (pour.layer ?? null),
+    polygon,
+    line_width: pour.getState_LineWidth ? pour.getState_LineWidth() : null,
+    pour_fill_method: pour.getState_PourFillMethod
+      ? plain(pour.getState_PourFillMethod())
+      : null,
+    fill_count: pourId ? (pourFillCounts.get(pourId) || 0) : 0,
+  };
+});
 
 return {
   schema: "jlceda-pcb-snapshot-v1",
@@ -147,13 +200,7 @@ return {
     line_width: polyline.getState_LineWidth(),
     locked: polyline.getState_PrimitiveLock(),
   })),
-  pours: (pours || []).map((pour) => ({
-    id: pour.getState_PrimitiveId ? pour.getState_PrimitiveId() : pour.primitiveId,
-    name: pour.getState_Name ? pour.getState_Name() : (pour.name ?? ""),
-    net: pour.getState_Net ? pour.getState_Net() : (pour.net ?? ""),
-    layer: pour.getState_Layer ? pour.getState_Layer() : pour.layer,
-    polygon: plain(pour.getState_Polygon ? pour.getState_Polygon() : pour.polygon),
-  })),
+  pours: pourRows,
   regions: (regions || []).map((reg) => ({
     id: reg.getState_PrimitiveId ? reg.getState_PrimitiveId() : reg.primitiveId,
     name: reg.getState_Name ? reg.getState_Name() : (reg.name ?? ""),
@@ -162,7 +209,8 @@ return {
     polygon: plain(reg.getState_Polygon ? reg.getState_Polygon() : reg.polygon),
   })),
   extra_counts: {
-    pours: (pours || []).length,
+    pours: pourRows.length,
+    pour_fills: pourRows.reduce((total, pour) => total + (pour.fill_count || 0), 0),
     regions: (regions || []).length,
     teardrop_or_fills: (fills || []).length,
     silkscreen_strings: (strings || []).length,
@@ -180,6 +228,29 @@ def resolve_exe():
         if found:
             return found
     return DEFAULT_EXE
+
+
+def resolve_project(project):
+    """Resolve an .eprj2 file or an .eprj3 directory/index to the index path."""
+    path = Path(project).expanduser()
+    if not path.exists():
+        raise RuntimeError(f"project path not found: {path}")
+    if path.is_dir():
+        candidates = sorted(
+            item
+            for item in path.iterdir()
+            if item.is_file() and item.suffix.lower() == ".eprj3"
+        )
+        if len(candidates) == 1:
+            return candidates[0].resolve()
+        if not candidates:
+            raise RuntimeError(f"no .eprj3 index found in project directory: {path}")
+        raise RuntimeError(
+            f"multiple .eprj3 index files found in project directory: {path}"
+        )
+    if path.suffix.lower() not in (".eprj2", ".eprj3"):
+        raise RuntimeError(f"unsupported project file type: {path}")
+    return path.resolve()
 
 
 def run_command(exe, args, timeout):
@@ -239,6 +310,8 @@ def open_session(exe, project, headless, timeout):
         str(project.resolve()),
         "--headless",
         "true" if headless else "false",
+        "--mode",
+        "half_offline",
     ]
     process = run_command(exe, args, timeout)
     envelope = parse_envelope(process.stdout) or parse_envelope(process.stderr)
@@ -316,8 +389,8 @@ def export_snapshot(
     exe = resolve_exe()
     if not os.path.isfile(exe):
         raise RuntimeError(f"lceda-pro executable not found: {exe}")
-    if project is not None and not project.is_file():
-        raise RuntimeError(f"project file not found: {project}")
+    if project is not None:
+        project = resolve_project(project)
     if not session and project is None:
         raise RuntimeError("provide a project path or --session")
 
@@ -335,7 +408,7 @@ def export_snapshot(
     snapshot = {
         "schema": "jlceda-pcb-snapshot-v1",
         "source": {
-            "project": str(project.resolve()) if project else None,
+            "project": str(project) if project else None,
             "session": session,
             "tool": "lceda-pro",
             "exported_at": datetime.now(timezone.utc).isoformat(),
@@ -348,10 +421,23 @@ def export_snapshot(
         "layers": data.get("layers", []),
         "nets": data.get("nets", []),
         "outline": data.get("outline", []),
+        "pours": data.get("pours", []),
+        "regions": data.get("regions", []),
+        "extra_counts": data.get("extra_counts", {}),
     }
     snapshot["counts"] = {
         key: len(snapshot[key])
-        for key in ("tracks", "vias", "pads", "components", "layers", "nets", "outline")
+        for key in (
+            "tracks",
+            "vias",
+            "pads",
+            "components",
+            "layers",
+            "nets",
+            "outline",
+            "pours",
+            "regions",
+        )
     }
     return snapshot
 
@@ -364,7 +450,7 @@ def main():
         "project",
         nargs="?",
         type=Path,
-        help="Path to the .eprj2 project; omit when using --session",
+        help="Path to .eprj2 file, .eprj3 index, or .eprj3 project directory; omit when using --session",
     )
     parser.add_argument("--session", help="Existing lceda-pro session id")
     parser.add_argument(

@@ -29,14 +29,14 @@ COMPANIONS = {
     },
     "easyeda-format": {
         "repo": "easyeda/easyeda-format-skill",
-        "ref": "dd668f5ba5148365c89df0b45d5afc5e60ce8404",
+        "ref": "c0ffeb4bcc03047bb32d88db9faed24e5ebcad30",
         "folder": "easyeda-format",
         "subdir": "skill_zh-cn",
         "default": True,
     },
     "easyeda-api": {
         "repo": "easyeda/easyeda-api-skill",
-        "ref": "0a4d671b3df9bcb5c305d32cca30452854be6697",
+        "ref": "9c1ae6ade398e1b1eafda4ea9d9e2b6931ed7e43",
         "folder": "easyeda-api",
         "subdir": None,
         "default": False,
@@ -152,7 +152,7 @@ def install_one(name, companion, target_root, force=False, install_node_deps=Fal
         "repo": companion["repo"],
         "ref": companion["ref"],
     }
-    if install_node_deps and name in ("easyeda-format", "easyeda-api"):
+    if install_node_deps and name == "easyeda-format":
         npm = shutil.which("npm")
         if not npm:
             result["node_dependencies"] = "skipped: npm not found"
@@ -196,7 +196,7 @@ def main():
     parser.add_argument(
         "--with-api",
         action="store_true",
-        help="Also install easyeda-api (requires Node.js and API gateway extension)",
+        help="Also install easyeda-api (API reference/extension development; no bridge server)",
     )
     parser.add_argument(
         "--with-extension-dev",
@@ -217,7 +217,7 @@ def main():
     parser.add_argument(
         "--install-node-deps",
         action="store_true",
-        help="Run npm install for easyeda-format/easyeda-api when npm is available",
+        help="Run npm install for easyeda-format when npm is available",
     )
     args = parser.parse_args()
     if args.format_language == "en":

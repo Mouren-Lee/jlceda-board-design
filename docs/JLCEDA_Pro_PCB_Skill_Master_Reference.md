@@ -1,7 +1,7 @@
 # 嘉立创 EDA 专业版（JLCEDA Pro）硬件与 PCB 自动化设计 Skill 知识库总成
 
-- **文档版本**：V1.2（2026-12-25 全量整合版）
-- **实测软件基线**：嘉立创 EDA 专业版 `V4.1.128`（`HALF_OFFLINE` 半离线模式）+ `lceda-pro.exe` CLI + Windows 平台
+- **文档版本**：V1.3（2026-12-28 V4.1.140 基线更新）
+- **实测软件基线**：嘉立创 EDA 专业版 `V4.1.140`（`HALF_OFFLINE` 半离线模式）+ `lceda-pro.exe` CLI + Windows 平台
 - **提炼来源**：`USB_TTL_232_485` 四层三合一串口工具板（45 × 32 mm，58 器件 / 38 网络）与 `STM32F103C8T6_MinSys` 最小系统核心板（27 × 53 mm，V1~V3 原理图与四层 PCB 深度审查复盘）全过程提炼的**硬件电路选型隐患、电容直流偏压与 ESR 机理、流经式 TVS 原理图表达、四层 PCB 几何/电磁/DFM/盘中孔防坑铁律、泪滴处理策略及 JLCEDA Pro API 实战避坑经验**。
 - **用途**：可直接喂给用于开发 **“嘉立创 EDA 自动画原理图与 PCB Skill”** 的 Agent 作为核心领域规则、工作流 SOP 与 API 护栏知识库。
 - **归档说明**：本文为历史总成，不纳入 Agent 默认路由；若与 `references/` 冲突，以 `references/` 为准。过孔尺寸统一按“外径/孔径”阅读。
@@ -17,7 +17,7 @@
 5. [纯 135° 走线算法、真差分阻抗与四层电源/地平面拓扑](#第五章纯-135-走线算法真差分阻抗与四层电源地平面拓扑)
 6. [死铜孤岛治理（Gerber G36 反解析）与泪滴（Teardrop）专项策略](#第六章死铜孤岛治理gerber-g36-反解析与泪滴teardrop专项策略)
 7. [双面功能丝印防遮挡规范与多模态截图视觉终检](#第七章双面功能丝印防遮挡规范与多模态截图视觉终检)
-8. [JLCEDA Pro V4.1.128 API 踩坑速查总表与投板出厂 CheckList](#第八章jlceda-pro-v41128-api-踩坑速查总表与投板出厂-checklist)
+8. [JLCEDA Pro V4.1.140 API 踩坑速查总表与投板出厂 CheckList](#第八章jlceda-pro-v41140-api-踩坑速查总表与投板出厂-checklist)
 
 ---
 
@@ -28,10 +28,10 @@
 - **灾难恢复路径**：若用户在 `ONLINE` 模式下发生丢线，第一时间检查本地自动备份目录：
   `C:\Users\<用户名>\Documents\LCEDA-Pro\online-projects-backup\<工程名>\*.zip`（内含各历史时刻的 `SCH_PAGE` 与 `WIRE` 数据）。
 - **Skill 强制铁律**：
-  1. 启动前先执行 `lceda-pro.exe mode query`，确保处于 **`HALF_OFFLINE`** 模式，并以本地 `.eprj2` 工程文件作为唯一事实源；
-  2. 每次写操作前先在文件系统级复制备份 `.eprj2`（如 `backup/<project>_before_<step>.eprj2`）；
-  3. `.eprj2` 本质是 **SQLite 3 数据库**（绝非 ZIP），只读核查可用 `sqlite3.connect('file:...?mode=ro', uri=True)`，但**严禁直接用 SQLite 写入修改**，一切变更必须经由 EDA API 并调用 `await eda.sch_Document.save()` / `await eda.pcb_Document.save()`；
-  4. `save()` 返回 `true` 后，必须在外部用 `os.stat` 核对磁盘 `.eprj2` 的 `st_mtime` 与 `st_size` 确实更新，且在 `eda.dmt_EditorControl.getSplitScreenTree()` 中确认所有图页 `isUnSaved === 0`（注：若用户从欢迎页手动点击打开工程导致 `session list` 中 `origin: "user", path: null`，建议通过 `lceda-pro.exe open --path <绝对路径.eprj2>` 绑定确切磁盘路径）。
+  1. 启动前先执行 `lceda-pro.exe mode query`，确保处于 **`HALF_OFFLINE`** 模式，并以本地 `.eprj2` / `.eprj3` 工程作为唯一事实源；
+  2. 每次写操作前先在文件系统级备份 `.eprj2` 文件或整个 `.eprj3` 工程目录（如 `backup/<project>_before_<step>.eprj2` 或同名目录）；
+  3. `.eprj2` 本质是 **SQLite 3 数据库**（绝非 ZIP），只读核查可用 `sqlite3.connect('file:...?mode=ro', uri=True)`；`.eprj3` 是索引 + 源文件记录流，可只读审计，但本 Skill 的变更统一经由 EDA API 并调用 `await eda.sch_Document.save()` / `await eda.pcb_Document.save()`；
+  4. `save()` 返回 `true` 后，必须在外部用 `os.stat` 核对磁盘 `.eprj2` 或 `.eprj3` 源文件的 `st_mtime` 与 `st_size` 确实更新，且在 `eda.dmt_EditorControl.getSplitScreenTree()` 中确认所有图页 `isUnSaved === 0`（注：若用户从欢迎页手动点击打开工程导致 `session list` 中 `origin: "user", path: null`，建议通过 `lceda-pro.exe open --path <绝对路径.eprj2|.eprj3>` 绑定确切磁盘路径）。
 
 ### 1.2 “离线几何计算 → 数学不变量 100% 通过 → 一次性批量注入”架构
 不要让 Agent 一边调 EDA API 一边试错挪线！嘉立创 IPC 单次调用有数毫秒开销且画布中途状态极易残留脏图元。**标准 Skill 应当采用“Python 离线求解 + JS 幂等全量刷入”双层架构**：
@@ -279,7 +279,7 @@
    - **标准闭环**：补孔 → `rebuildAllCopperRegions()` → 导出 Gerber 复扫 → 对背面被意外唤醒的微小夹缝补加 `NO_POURS` 框 → 再重铺复扫，两次迭代即可确保四层 **0 孤岛且 0 单孔碎铜**。
 
 ### 6.3 泪滴（Teardrop）API 现状核查、GUI 标准参数与 Skill 闭环规范
-- **官方 API 核查结论**：经穷举检索嘉立创 EDA 专业版 `V4.1.128` 全部 **714 个公开/Beta API 类型**（含 `PCB_Document`、`PCB_Dfm`、`PCB_Primitive*`、`SYS_Tool`），**目前官方未向扩展/CLI Agent 开放原生“一键添加/删除泪滴”接口**（仅在 `getGerberFile` 的导出图层对象枚举中存在 `"TearDrop"` 导出开关）。
+- **官方 API 核查结论**：嘉立创 EDA 专业版 `V4.1.140` 内置 API schema（`pro-api/0.3.112.ad720ead`）共 **745 个 `$defs` 类型**（含 `PCB_Document`、`PCB_Dfm`、`PCB_Primitive*`、`SYS_Tool`），**目前官方仍未向扩展/CLI Agent 开放原生“一键添加/删除泪滴”接口**（仅在 `getGerberFile` 的导出图层对象枚举中存在 `"TearDrop"` 导出开关）。
 - **前置铁律（弹窗红字限制）**：嘉立创泪滴引擎明确约束 **“线条（Polyline 图形线）不会生成泪滴，必须用导线（Track）绘制”**。因此自动化脚本绘制所有铜层走线时，**必须调用 `eda.pcb_PrimitiveLine.create`（导线 Track），严禁用 `pcb_PrimitivePolyline.create` 代替铜层信号/电源走线**，否则后续无法生成原生泪滴！
 
 #### 1. 嘉立创 EDA 专业版【工具 → 泪滴】弹窗标准勾选参数（实测最佳配置）
@@ -312,7 +312,7 @@
 
 #### 3. 纯代码无人工介入的等效泪滴合成方案（仅作无原生 API 版本的临时兜底）
 - **切换铁律**：一旦后续嘉立创 EDA 版本开放原生泪滴生成/移除 API，**必须立即改调官方原生 API，严禁继续使用 `pcb_PrimitiveFill` 脚本替代**（原生泪滴跟随导线动态移动且为真圆弧，优于静态 `Fill` 块）。
-- **无原生 API 时的兜底原理**：在 `V4.1.128 / V4.1.140` 全自动无人值守场景下，通过 `scripts/add_teardrops.py` 调用 `eda.pcb_PrimitiveFill.create` 对圆形过孔与圆形通孔焊盘生成同网络实心外公切线凸包多边形（跳过全部矩形贴片焊盘防立碑），在导出 Gerber RS-274X 中均编译为 `%LPD*% G36...G37` 正极性实心铜皮，与原生泪滴制版物理等效且受 DRC 实时监管（注：静态 `Fill` 不随改线自动移动，调整走线前须先执行 `remove` 回退）。
+- **无原生 API 时的兜底原理**：在 `V4.1.140` 全自动无人值守场景下，通过 `scripts/add_teardrops.py` 调用 `eda.pcb_PrimitiveFill.create` 对圆形过孔与圆形通孔焊盘生成同网络实心外公切线凸包多边形（跳过全部矩形贴片焊盘防立碑），在导出 Gerber RS-274X 中均编译为 `%LPD*% G36...G37` 正极性实心铜皮，与原生泪滴制版物理等效且受 DRC 实时监管（注：静态 `Fill` 不随改线自动移动，调整走线前须先执行 `remove` 回退）。
 
 ---
 
@@ -334,9 +334,9 @@
 
 ---
 
-## 第八章：JLCEDA Pro V4.1.128 API 踩坑速查总表与投板出厂 CheckList
+## 第八章：JLCEDA Pro V4.1.140 API 踩坑速查总表与投板出厂 CheckList
 
-### 8.1 JLCEDA Pro `V4.1.128` 自动化开发 22 项核心避坑速查表
+### 8.1 JLCEDA Pro `V4.1.140` 自动化开发 22 项核心避坑速查表
 
 | # | 模块 | 错误/危险写法 | 踩坑后果 | 已验证的标准正确写法 |
 | :-: | :--- | :--- | :--- | :--- |
@@ -344,7 +344,7 @@
 | 2 | 就绪 | 对已打开页面调 `waitForDocumentReady(tab, 30000)` | 已就绪页不再触发事件，白等 30s 超时 | 直接 `openDocument` + `activateDocument`，原理图配 `sch_Document.waitForAllDocsConsistent()` |
 | 3 | 缩放 | `dmt_EditorControl.zoomToBoardOutline()` | `TypeError: is not a function` | 板框缩放挂载在 `eda.pcb_Document.zoomToBoardOutline()`；全图元缩放用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
 | 4 | 搜库 | `lib_Device.search("C55266")` 不带分页参数 | 全库检索导致 **30s 超时** | 必传分页：`lib_Device.search("C55266", undefined, undefined, undefined, 5, 1)` |
-| 5 | 建器件 | `sch_PrimitiveComponent.create` 传 16 位短缓存 UUID 或漏传 `addIntoPcb` | 16 位 UUID 挂死 **120s 超时**；漏传 `addIntoPcb=true` 导致导出网表和转 PCB 漏掉器件 | 先用 `lib_Device.search` 查出 **32 位云端器件 UUID**，并传满 8 参数 `create(dev, x, y, undefined, rot, mirror, true, true)`（从零新建工程用 `dmt_Project.createProject(..., 'eprj2')` + `dmt_Board.createBoard()`） |
+| 5 | 建器件 | `sch_PrimitiveComponent.create` 传 16 位短缓存 UUID 或漏传 `addIntoPcb` | 16 位 UUID 挂死 **120s 超时**；漏传 `addIntoPcb=true` 导致导出网表和转 PCB 漏掉器件 | 先用 `lib_Device.search` 查出 **32 位云端器件 UUID**，并传满 8 参数 `create(dev, x, y, undefined, rot, mirror, true, true)`（从零新建工程用 `dmt_Project.createProject(..., 'eprj3')`，旧版可显式传 `'eprj2'`，再 `dmt_Board.createBoard()`） |
 | 5b | 电源符号 / 分区框 | 未调 `setNetFlagComponentUuid_*` 就直接 `createNetFlag`；或把 `Rectangle.create(x, y, w, h)` 的 `y` 当左下角 | `createNetFlag` 找不到离线符号失败；矩形框整体向下错位一个框高 `h` | 先调 `setNetFlagComponentUuid_Power/Ground` 绑定离线持久 UUID 再 `createNetFlag`；`Rectangle.create` 第 2 参数为**顶部 `topY`**（覆盖 `[topY-h, topY]`），`lineType=1` 为虚线 |
 | 6 | 原理API | 调用 `sch_SourcePrimitive*` 系列方法 | 半离线 CLI 下高概率无响应超时 | 全部改用 `sch_PrimitiveComponent / Wire / Attribute / Pin / Rectangle / Text` |
 | 7 | 标 NC | `sch_PrimitivePin.modify(id, { noConnected: true })` | **引脚 Y 坐标被正负取反**飞出器件外 | 必带原坐标：`modify(id, { x: pin.x, y: pin.y, noConnected: true })` |
@@ -369,7 +369,7 @@
 ### 8.2 交付打板前 8 项出厂硬核 CheckList（Skill 终检门禁）
 
 只有以下 8 项全部绿灯，Agent 方可向用户报告“可直接打板”：
-- [ ] **1. 落盘无未保存项**：`getSplitScreenTree()` 中所有原理图与 PCB 标签页 `isUnSaved === 0`，且磁盘 `.eprj2` 修改时间与备份副本已同步更新。
+- [ ] **1. 落盘无未保存项**：`getSplitScreenTree()` 中所有原理图与 PCB 标签页 `isUnSaved === 0`，且磁盘 `.eprj2` 文件或 `.eprj3` 工程源文件/索引的修改时间与备份副本已同步更新。
 - [ ] **2. 原理图/PCB 网表 100% 一致**：两边导出的 `JLCEDA` JSON 网表逐网络、逐引脚比对 **0 差异**，有意悬空引脚全部已标 `NC`，`sch_Drc.check` 为 `[]`。
 - [ ] **3. 多层/双层 DRC 0 违规 & 0 飞线**：覆写匹配层数的 DRC `.config` 后，`pcb_Drc.checkDetailed` 的 `state === "passed"`、`totalCount === 0`，`getRatlines({limit:500}).total === 0`（注意：原生 DRC 不查同网盘中孔与直角，必须配合第 4 项双门禁放行！）。
 - [ ] **4. `check_pcb_geom.py` 走线几何与盘中孔硬断言全 0**：`total_errors === 0`——`0` 非 45° 歪线、`0` 直角（`85°~95°`）、`0` 锐角酸角（`< 85°`）、**`0` 同网/异网盘中孔（全部过孔外缘距任何 SMD 焊盘边缘 `≥ 8.0 mil`，且孔径 `≥ 12 mil / 0.3 mm` 免加价）**、晶振与负载电容同在 `L1` `0` 过孔、四层内电层独立内缩 `32~40 mil`。

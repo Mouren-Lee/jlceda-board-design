@@ -1,11 +1,13 @@
 // 探查当前版本的 EDA API 字段与 DRC 规则配置。
 // 升级 JLCEDA Pro 后、写脚本前先运行本探针。
+// v4140Apis 额外检查 V4.1.140 新增的丝印颜色、光追材质、器件标准化和 STEP 转 OBJ 接口。
 // 使用前替换 PCB_UUID；FOOTPRINT_UUID 留空则跳过封装几何探查。
 const PCB_UUID = 'PUT_PCB_DOC_UUID_HERE';
 const FOOTPRINT_UUID = '';
 const LIBRARY_UUID = '0819f05c4eef4c71ace90d822a990e87'; // LCSC 系统库；按实际库替换
 
 const first = arr => (arr && arr.length ? arr[0] : null);
+const hasMethod = (obj, name) => !!obj && typeof obj[name] === 'function';
 const out = {};
 
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
@@ -42,6 +44,9 @@ if (PCB_UUID && !PCB_UUID.startsWith('PUT_')) {
   const pad = first(await eda.pcb_PrimitivePad.getAll());
   const comp = first(await eda.pcb_PrimitiveComponent.getAll());
   const polyline = first(await eda.pcb_PrimitivePolyline.getAll());
+  const attr = first(await eda.pcb_PrimitiveAttribute.getAll());
+  const fill = first(await eda.pcb_PrimitiveFill.getAll());
+  const poured = first(await eda.pcb_PrimitivePoured.getAll());
 
   out.lineKeys = line ? Object.keys(line) : null;
   out.lineSample = line ? JSON.stringify(line).slice(0, 800) : null;
@@ -51,6 +56,19 @@ if (PCB_UUID && !PCB_UUID.startsWith('PUT_')) {
   out.compKeys = comp ? Object.keys(comp) : null;
   out.polylineKeys = polyline ? Object.keys(polyline) : null;
   out.polylineSample = polyline ? JSON.stringify(polyline).slice(0, 800) : null;
+
+  out.v4140Apis = {
+    componentSetSilkColor: hasMethod(eda.pcb_PrimitiveComponent, 'setSilkColor'),
+    componentSilkColorState: hasMethod(comp, 'getState_SilkColor'),
+    attributeSilkColorState: hasMethod(attr, 'getState_SilkColor'),
+    fillSilkColorState: hasMethod(fill, 'getState_SilkColor'),
+    rayTracer: ['resumeRender', 'getMaterials', 'setMaterial']
+      .filter(name => hasMethod(eda.pcb_RayTracerEngine, name)),
+    deviceStandardization: ['getPendingDevices', 'applyDevices']
+      .filter(name => hasMethod(eda.sys_DeviceStandardization, name)),
+    stepToObj: hasMethod(eda.sys_FormatConversion, 'convertStepToObj'),
+    pouredNetState: hasMethod(poured, 'getState_Net'),
+  };
 }
 
 if (FOOTPRINT_UUID) {

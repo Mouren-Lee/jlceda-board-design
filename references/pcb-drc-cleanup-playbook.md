@@ -1,7 +1,7 @@
 # PCB DRC 清零与多层板收尾 Playbook
 
 > 适用范围：布线基本完成（飞线少/0）、DRC 仍有几十~上百项间距违规；或修局部冲突（线-过孔/线-焊盘/线-线）时。
-> 配套脚本：`export_pcb_snapshot.py`、`check_pcb_geom.py`、`pcb_offline_drc.py`、`pcb_multilayer_router.py`、`pcb_edit_apply.py`、`add_teardrops.py`、`check_pcb_drc_ratlines.js`。
+> 配套脚本：`export_pcb_snapshot.py`、`check_pcb_geom.py`、`pcb_offline_drc.py`、`pcb_multilayer_router.py`、`pcb_edit_apply.py`、`drc_guard.py`、`add_teardrops.py`、`check_pcb_drc_ratlines.js`。
 
 ## 0. 工具分工与数据流
 
@@ -11,6 +11,7 @@
 | `pcb_offline_drc.py` | DRC-lite 两两净距预检 + 违例分簇 | `--clearance 6.0` 贴近 JLC 多层 1oz 的 `0.152 mm ≈ 5.984 mil`；不建模孔/槽/丝印/板边，矩形旋转按 0/90° 近似 |
 | `pcb_multilayer_router.py` | 多端整网 / 单焊盘多层 A*（**仅用于普通低速数字网**），2 mil 网格、135° 汇合约束、严禁盘中孔 | 默认 `--layers 1,2`、过孔 **`24/12 mil`**（免小孔费）；内置晶振/USB差分/细电源网保护拦截 |
 | `pcb_edit_apply.py` | 读手动 edits 或路由器 plan → **离线 DRC-lite + 5 大几何不变量双门禁对比** → 生成推送 JS | 默认 `--clearance 6.0` + `check_pcb_geom` 0 新增错误才写出推送 JS；内置删除等待与回读确认 |
+| `drc_guard.py` | 修复前创建文件/目录级快照，按 DRC 历史触发“反弹或无进展两次即熔断”，验证后恢复 | 目录型 `.eprj3` 整目录复制；恢复前先 `verify`，且必须显式 `--confirm`；不自动调用 EDA |
 | `add_teardrops.py` | DRC=0 后生成等效实心 Fill 泪滴，带备份/复检/回滚 | 仅在最终几何稳定后运行 |
 | `check_pcb_drc_ratlines.js` | 在真实 EDA 会话中按 2/4 层切规则，输出 DRC 分类计数与飞线明细 | 会 `openDocument/activateDocument`，不要干扰用户编辑 |
 
@@ -37,12 +38,12 @@ export_pcb_snapshot.py ──▶ pcb_snapshot.json
 
 ## 1. 基线
 
-1. 会话必须 `HALF_OFFLINE`；先备份 `.eprj2`。
+1. 会话必须 `HALF_OFFLINE`；先备份 `.eprj2` 文件或整个 `.eprj3` 工程目录。
 2. 跑一次 EDA DRC（按实际层数选 `Multiple Layers Board` 或双层规则）+ `getRatlines()`，记录数字作为基线。
 3. 导出快照：
 
 ```powershell
-python scripts/export_pcb_snapshot.py <project.eprj2> --session <sid> --output tmp/pcb_snapshot.json
+python scripts/export_pcb_snapshot.py <project.eprj2|project.eprj3> --session <sid> --output tmp/pcb_snapshot.json
 python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json
 ```
 
@@ -52,6 +53,25 @@ python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/of
 - 每簇输出：违例数、涉及网络、对象类型（Track/Via/Pad）、坐标。
 - 典型：1 簇 = 一片局部几何冲突（1~15 条），优先整簇处理，不要逐条盲修。
 - 离线对应：`pcb_offline_drc.py --clusters`。注意它只能看到快照里的 tracks/vias/pads，看不到 Slot Region、孔槽、丝印和板边。
+
+## 2.1 修复会话熔断与回滚
+
+每轮开始修复前先做可验证快照，不要等改坏后再临时复制：
+
+```powershell
+python scripts/drc_guard.py snapshot --project <工程.eprj2|目录.eprj3> `
+  --backup-dir backup --output tmp/drc_guard_manifest.json
+```
+
+每轮用独立 invoke 记录原生 DRC 总数（如 `105,105,105`）。若一次反弹（`12 > 10`）或连续两次未下降，`evaluate` 返回 `action=restore_backup`：
+
+```powershell
+python scripts/drc_guard.py evaluate --history 105,105,105
+python scripts/drc_guard.py verify --manifest tmp/drc_guard_manifest.json
+python scripts/drc_guard.py restore --manifest tmp/drc_guard_manifest.json --confirm
+```
+
+`restore` 只接受摘要校验通过的快照，恢复前保留当前工程/目录为 `.pre_restore_*`，不自动删除现场；恢复后重新打开并独立复跑 DRC，不得回放上一轮写入脚本。
 
 ## 3. 逐簇选修法（决策树）
 
@@ -118,7 +138,7 @@ python scripts/pcb_edit_apply.py tmp/pcb_snapshot.json tmp/manual_edits.json `
 
 ## 7. 收尾
 
-1. `checkDetailed` totalCount = 0 且 ratlines = 0 → 备份（如 `backup/<name>_rat0_drc0.eprj2`）。
+1. `checkDetailed` totalCount = 0 且 ratlines = 0 → 备份（`.eprj2` 备份文件或整个 `.eprj3` 工程目录）。
 2. 泪滴（可选）：`add_teardrops.py plan` → `apply`（内置备份 + DRC 复检 + 自动回滚）。
 3. Gerber 死铜扫描：`--expect-teardrops`（泪滴是实心 Fill）。
 4. 改动走线/重铺后，泪滴需先 `remove` 再重做。

@@ -11,7 +11,7 @@
 | 领域层 | `jlceda-board-design` | 需求冻结、原理图/PCB 设计规则、HALF_OFFLINE 安全流程、候选布局比较、几何检查、Gerber 检查、投板门禁 |
 | CLI 基础层 | `easyeda-cli-skill` | 客户端检测、版本感知的命令发现、会话生命周期、安全打开/关闭、常规导出 |
 | 格式基础层 | `easyeda-format-skill` | `.eprj3`、`.esch2`、`.epcb2` 等格式的类型查询、源文件生成和 JSON Schema 校验 |
-| API 调试层 | `easyeda-api-skill` | 结构化 API 查询、WebSocket Bridge、在线调试 |
+| API 参考 / 扩展开发层 | `easyeda-api-skill` | 结构化 API 参考、扩展开发文档；v2.x 不再包含 WebSocket Bridge，实时 MCP/HTTP 操作由官方 `run-api-gateway` 扩展提供 |
 | 扩展开发层 | `extension-dev-skill` | `pro-api-sdk`、`.eext` 扩展构建与调试 |
 
 CuMind 不在默认依赖链中；它只在存在受支持格式（如 `.epro2`、`.epcb2`、`.eprj3`）时作为可选外部评分器。
@@ -22,28 +22,30 @@ CuMind 不在默认依赖链中；它只在存在受支持格式（如 `.epro2`�
 | :--- | :--- | :--- |
 | 检测客户端路径和版本 | `easyeda-cli-skill` | `LCEDA_PRO` → PATH → 默认安装路径 |
 | 打开工程和管理会话 | `easyeda-cli-skill` | `lceda-pro open` / `session` |
-| 查询 API 和调用 JS | `lceda-pro doc api` / `invoke` | `easyeda-api-skill` Bridge（调试场景） |
+| 查询 API 和调用 JS | `lceda-pro doc api` / `invoke` | `easyeda-api-skill` API 参考；实时 MCP/HTTP 操作使用官方 `run-api-gateway` 扩展 |
 | `.eprj3` 源文件生成前校验 | `easyeda-format-skill` | `lceda-pro format validate` + 本仓库检查器 |
 | `.eprj2` 结构审计 | `scripts/check_eprj2.py` | 无（只读 SQLite 审计） |
-| `.eprj2` PCB 几何导出 | `scripts/export_pcb_snapshot.py` | 无；必须通过 EDA API 读取 |
+| `.eprj3` 结构审计 | `scripts/check_eprj3.py` | `lceda-pro format validate` + 源文件只读检查 |
+| `.eprj2` / `.eprj3` PCB 几何导出 | `scripts/export_pcb_snapshot.py` | 无；必须通过 EDA API 读取 |
 | PCB 几何和布局审查 | 本仓库 `check_pcb_geom.py` / `score_pcb_layout.py` | 原生 DRC + 人工分层图 |
 | 插件/扩展开发 | `extension-dev-skill` | 不适用 |
 
 ## 接入原则
 
 1. **领域层决定“做什么”**：硬件规则、安全门禁和交付标准由本仓库定义，官方 Skill 提供工具能力。
-2. **CLI 是共同执行通道**：默认通过 `lceda-pro` CLI 与 EDA 交互；WebSocket Bridge 仅在需要持续调试或扩展开发时启用。
+2. **CLI 是共同执行通道**：默认通过 `lceda-pro` CLI 与 EDA 交互；需要实时 MCP/HTTP 操作时使用官方 `run-api-gateway` 扩展，不在本仓库内置桥接服务。
 3. **格式层提前拦截错误**：生成 `.eprj3`/`.esch2`/`.epcb2` 时，优先用官方格式 Skill 或 `format validate` 在打开 EDA 前校验。
 4. **不复制官方 Skill**：以伴生 Skill 或外部工具方式使用，避免同步维护和许可证风险；安装、版本和许可证以各自仓库为准。
-5. **不直接写 `.eprj2`**：`.eprj2` 的 `history_data` 不是公开几何接口；结构审计只读 SQLite，几何读取必须通过 EDA API。
+5. **不绕过 EDA API 写工程**：`.eprj2` 的 `history_data` 不是公开几何接口；`.eprj3` 源文件虽为记录流，但编辑器打开时会双向同步。结构审计只读；正式几何快照、工程修改和验收仍必须通过 EDA API，`scripts/parse_eprj3_board.py` 的记录流解析只作无 EDA 会话的 advisory 诊断，不替代 API 快照或正式放行。
 6. **可降级运行**：任何官方 Skill 不可用时，当前 Skill 的规则、脚本和人工检查仍可独立工作。
 7. **结果可追溯**：使用伴生 Skill 时，在报告中注明来源、版本或校验方式；未执行的项目标记“未验证”。
+8. **客户端优先**：官方 Skill 可能滞后于客户端版本；发生冲突时，以当前安装客户端的 `--help`、`doc api` 和 `doc format` 输出为准。V4.1.140 的 headless 默认和会话级 `mode` 尚未写入固定版 `easyeda-cli-skill`，本仓库的 `references/workflow-sop.md` 与 `references/api-pitfalls.md` 已按 V4.1.140 更新。
 
 ## 推荐接入顺序
 
 1. 先接入 `easyeda-cli-skill`，统一客户端检测、会话和导出。
 2. 再接入 `easyeda-format-skill`，用于 `.eprj3` 生成和格式预检。
-3. 有持续调试或扩展需求时，再接 `easyeda-api-skill`。
+3. 需要查 API、写扩展或做扩展开发时，再接 `easyeda-api-skill`；需要实时 MCP/HTTP 操作时，再安装官方 `run-api-gateway` 扩展。
 4. 只有开发 EDA 插件/扩展时，才接 `extension-dev-skill`。
 
 ## 显式安装脚本
@@ -60,19 +62,22 @@ python scripts/install_companions.py --target <skills-dir> --yes
 
 - 目标目录按 `CODEX_HOME/skills`、`~/.codex/skills`、`~/.agents/skills`、`~/.claude/skills` 的顺序自动选择。
 - 已存在的目录默认跳过；只有显式传入 `--force` 才替换。
-- `--install-node-deps` 才在 `easyeda-format` / `easyeda-api` 目录执行 `npm install`；默认不自动安装 Node 依赖。
+- `--install-node-deps` 才在 `easyeda-format` 目录执行 `npm install`；默认不自动安装 Node 依赖。`easyeda-api` v2.x 不包含桥接服务，也不需要 Node 依赖。
 - 脚本不会安装 CuMind，也不会下载模型权重。
 
 ## 版本边界
 
-- 当前实测基线：嘉立创 EDA 专业版 `V4.1.128`，`HALF_OFFLINE`。
-- `easyeda-cli-skill` 推荐客户端 `V4.1.118+`；当前基线满足。
-- `.eprj2` 由本仓库的只读审计和 API 快照导出处理。
-- `.eprj3` 目录工程由 CLI、格式 Skill 和本仓库后续适配共同处理。
+- 当前实测基线：嘉立创 EDA 专业版 `V4.1.140`，`HALF_OFFLINE`；上一基线为 `V4.1.128`。
+- `easyeda-cli-skill` 推荐客户端 `V4.1.118+`；当前基线满足。其固定提交 `0bbcd31` 仍是上游 `HEAD`，但内容尚未覆盖 V4.1.140 的 `open` 默认 headless、`open --mode`、会话级 `mode query/switch` 和 `extension` 命令，实际使用以客户端 `--help` 与本仓库 SOP 为准。
+- `easyeda-format-skill` 已固定到 `v2026-12-24`（`c0ffeb4`），同步了 2026-12-24 格式资料（id 校验放宽、字段可空化、8 位颜色等），仓库协议改为 Apache-2.0；V4.1.140 客户端内置 `format-types.schema` 本身与 V4.1.128 相同。
+- `easyeda-api-skill` 已固定到 `v2.0.1`（`9c1ae6a`）：v2.x 面向扩展开发者，不再包含旧 WebSocket Bridge；实时操作使用官方 `run-api-gateway` 扩展。
+- `extension-dev-skill` 固定提交 `d9148cba` 与上游 `HEAD` 一致。
+- `.eprj2` 由 `check_eprj2.py` 只读审计，PCB 几何由 `export_pcb_snapshot.py` 通过 API 导出。
+- `.eprj3` 由 `check_eprj3.py` 只读审计索引、引用和源文件记录流；`export_pcb_snapshot.py` 同样支持 `.eprj3`，源文件可用 `lceda-pro format validate` 复核。
 
 ## 不在本设计范围内
 
 - 不在本仓库复制官方 Skill 源码、格式文档或模型权重。
 - 不把 CuMind V11 作为必需依赖。
-- 不绕过 EDA API 直接修改 `.eprj2` SQLite。
+- 不绕过 EDA API 直接修改 `.eprj2` SQLite 或 `.eprj3` 工程源文件。
 - 不把模型评分或单一工具结果当作最终投板结论。

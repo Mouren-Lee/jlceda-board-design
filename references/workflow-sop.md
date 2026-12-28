@@ -1,25 +1,30 @@
 # 画板工作流 SOP（命令、脚本模板与保存核验）
 
-适用：嘉立创EDA专业版 `V4.1.128`，`HALF_OFFLINE` 半离线模式，Windows + PowerShell + `lceda-pro.exe` CLI。
+适用：嘉立创EDA专业版 `V4.1.140`，`HALF_OFFLINE` 半离线模式，Windows + PowerShell + `lceda-pro.exe` CLI；支持 `.eprj2` 与 `.eprj3`。
 
 ## 0. 环境与会话确认
 
 ```powershell
-lceda-pro.exe mode query          # 必须返回 HALF_OFFLINE
+lceda-pro.exe mode query          # 全局模式参考；V4.1.140 的 mode 为会话级
 lceda-pro.exe session list        # 查询已有会话；重启后 sessionId 会变，可能滞后
-lceda-pro.exe open --path <绝对路径.eprj2>   # 绑定确切磁盘路径，返回值里直接取 value.sessionId
+lceda-pro.exe open --path <绝对路径.eprj2|.eprj3> --mode half_offline   # 建立 CLI 会话；V4.1.140 默认 headless
+lceda-pro.exe mode query --session <sessionId>   # 必须返回 HALF_OFFLINE
 python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分支、文档结构与最新 .epro2 备份
+python scripts/check_eprj3.py <绝对路径.eprj3>  # 只读审计索引、引用、源文件记录流
 ```
 
-- `open --path` 返回的 `value.sessionId` 是首选会话 ID；`session list` 可能为空或滞后，不要仅凭它判断会话不可用。
-- 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
-- 写操作前先复制备份：`copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`。
-- **备份后直接修改原 `.eprj2`**，不要默认创建 `_work` 工作副本；只有用户明确要求保留原工程不动时才使用副本。备份只是回退手段，不是改副本的理由。
+- `open --path` 返回的 `value.sessionId` 是首选会话 ID，返回的 `mode` 是该会话实际生效模式；`session list` 可能为空或滞后，不要仅凭它判断会话不可用。
+- V4.1.140 的 `open` 默认 headless；确实需要可见窗口时才加 `--no-headless`。`--mode` 是 V4.1.140 新增参数，旧版本先以 `open --help` 核对。
+- `mode switch --session <sessionId> --target half_offline` 只能切换本 CLI 打开的会话；用户从 GUI 打开的窗口会返回 `MODE_SWITCH_LOCKED`，不要尝试切换或关闭用户窗口，应改用 `open --mode half_offline` 新建 CLI 会话。
+- 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2` / `.eprj3`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
+- 写操作前先备份：`.eprj2` 用 `copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`；`.eprj3` 用 `Copy-Item -Recurse <工程目录> backup/<name>_before_<step>`，**不能只备份 `.eprj3` 索引文件**。
+- **备份后直接修改原工程**，不要默认创建 `_work` 工作副本；只有用户明确要求保留原工程不动时才使用副本。备份只是回退手段，不是改副本的理由。
 - 安装路径不在 PATH 时用绝对路径，例如 `D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe`（可用环境变量 `LCEDA_PRO` 覆盖，见 `scripts/invoke_save.py`）。
 - `.eprj2` 是 SQLite 工程库，`check_eprj2.py` 只校验完整性和文档结构；设计数据位于 `history_data` 的不透明载荷中，完整 PCB 几何检查请用 `.epro2` 备份或受支持的导出文件。
-- **从零新建空白 `.eprj2` 工程与板子**（仅在新建项目时执行）：
+- `.eprj3` 是文件夹工程：`.eprj3` JSON 索引 + `sch/`、`pcb/`、`panel/` 下的 `.esch2/.epcb2/.epan2` 记录流；`check_eprj3.py` 只读审计索引与源文件。源文件可用 `lceda-pro format validate --file <源文件>` 复核；本 Skill 的工程修改仍统一走 EDA API + `save()`，避免与编辑器双向同步竞态。
+- **从零新建空白工程与板子**（仅在新建项目时执行；V4.1.140 默认 `eprj3`，旧项目兼容可显式传 `eprj2`）：
   ```js
-  const projectUuid = await eda.dmt_Project.createProject("ProjName", "Proj-Friendly", undefined, undefined, "desc", undefined, "eprj2");
+  const projectUuid = await eda.dmt_Project.createProject("ProjName", "Proj-Friendly", undefined, undefined, "desc", undefined, "eprj3");
   await eda.dmt_Project.waitForReady().catch(() => {});
   const boardName = await eda.dmt_Board.createBoard();
   await eda.dmt_Project.waitForReady().catch(() => {});
@@ -27,13 +32,14 @@ python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分�
 
 ### 0.1 启动、会话丢失与超时恢复
 
-- 正常启动优先 `lceda-pro open --path <绝对路径.eprj2> --headless true`，直接取返回值里的 `value.sessionId`；`session list` 可能不会立即出现新会话，不要只依赖它。
+- 正常启动优先 `lceda-pro open --path <绝对路径.eprj2|.eprj3> --mode half_offline`（V4.1.140 默认 headless；需要可见窗口才加 `--no-headless`），直接取返回值里的 `value.sessionId`；`session list` 可能不会立即出现新会话，不要只依赖它。
 - 若直接用短生命周期 `exec_command` 启动 GUI 出现 `EPIPE`/进程退出，或 `Start-Process -WindowStyle Hidden` 后命令空间不可用：用一个常驻控制台启动 EDA，等待约 12 s 后再 `open --path`。
   ```powershell
   Start-Process -FilePath 'C:\Windows\System32\cmd.exe' `
     -ArgumentList @('/k', '"D:\CodeAPP\LCEDA\lceda-pro\lceda-pro.exe"')
   Start-Sleep -Seconds 12
-  & 'D:\CodeAPP\LCEDA\lceda-pro\lceda-pro.exe' open --path 'D:\path\to\project.eprj2'
+& 'D:\CodeAPP\LCEDA\lceda-pro\lceda-pro.exe' open --path 'D:\path\to\project.eprj2'
+# .eprj3 同理：把路径换成 ...\project\project.eprj3
   ```
 - `invoke` 超时后先 `lceda-pro session list` 确认会话状态；只对确认卡死的会话执行 `session close` → `session abort`，不要无差别杀全部 `lceda-pro` 进程（可能误杀用户正在编辑的窗口）。状态不明时再重启客户端，重启前先确认用户工程已保存。
 - 操作文档前：`const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `activateDocument(tab)`；`pcb_Document.waitForAllDocsConsistent` 不存在（仅原理图有），PCB 写入后使用短暂等待 + `save()` + 磁盘 `st_mtime`/`st_size` 核验。
@@ -119,7 +125,7 @@ await eda.pcb_Document.save();
 > 本节借鉴 CuMind 的“多候选布局 → 同条件试布 → 统一评估 → 用户选版”思路，不引入其代码、模型权重或运行依赖。仅在整板布局、整板重构或存在明显布局取舍时启用；局部修线、单器件移动可直接按当前布局继续。
 
 1. **固定优先级**：电气正确性 > 电路性能 > 布局合理性 > 布线效率 > 整齐度。低优先级收益不能抵消高优先级缺陷；任何候选都不得突破本 skill 的安全间距、载流、参考面和隔离规则。
-2. **建立基线**：先备份 `.eprj2`，记录文件指纹、PCB 名称/ID、器件、引脚网络、板框、层叠、规则、禁布区和固定件；固定件的位置、角度、面别、锁定状态以及受保护走线/铜形保持不变。
+2. **建立基线**：先备份 `.eprj2` 文件或 `.eprj3` 工程目录，记录文件指纹、PCB 名称/ID、器件、引脚网络、板框、层叠、规则、禁布区和固定件；固定件的位置、角度、面别、锁定状态以及受保护走线/铜形保持不变。
 3. **生成候选**：从同一基线复制 2~4 份独立副本（整板重构默认 4 份，小型板可减为 2~3 份并说明原因）。候选至少体现以下差异：
    - A 关键链路优先：按接口、收发器和主控引脚方向缩短端到端连接；
    - B 通道优先：调整功能块相对位置或朝向，减少交叉、预留扇出和跨区通道；
@@ -158,10 +164,10 @@ await eda.pcb_Document.zoomToBoardOutline();   // 在 pcb_Document 上，不是 
 ```js
 const targetLayers = 4; // 按实际板卡填 2 或 4
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
-// 4 层板选 Multiple Layers Board (6/6mil, 过孔外径/孔径 24/12mil)；2 层板选 2 Layers / Default 双层规则
+// 4 层板选 Multiple Layers Board (6/6mil, 过孔外径/孔径 24/12mil)；2 层板选 Two Layers / 2 Layers / Double 双层规则
 const targetCfg = targetLayers === 4
   ? cfgs.find(c => /Multiple Layers/i.test(c.name))
-  : cfgs.find(c => /2\s*Layers|Single.*Double|Double/i.test(c.name));
+  : cfgs.find(c => /2\s*Layers|Two\s*Layers|Single.*Double|Double/i.test(c.name));
 if (!targetCfg) throw new Error(`未找到 ${targetLayers} 层板 DRC 规则配置，中止 DRC 避免误用默认规则`);
 await eda.pcb_Drc.overwriteCurrentRuleConfiguration(targetCfg.config); // 传内层 .config
 const drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });   // drc.totalCount === 0
@@ -171,22 +177,24 @@ const rat = await eda.pcb_Document.getRatlines({ limit: 500 });         // rat.t
 - 规则不持久化，每次重启会话跑 DRC 前都要重设。可直接用 `scripts/check_pcb_drc_ratlines.js` 一次性输出规则名、DRC 分类计数和飞线明细；该脚本会切换文档，用户正在编辑时改用独立会话。
 - `checkDetailed({ includeGroups: true }).violations` 每项包含 `ruleName`、`errorType`、`obj1/obj2`（图元 ID）、`obj1Type/obj2Type`、`position`，可按 `ruleName + errorType` 分组统计（常见分组：`copperThickness1oz` 安全间距、`otherClearance` 器件间距、`Common` 未连接）；`getRatlines({ limit: 500 })` 返回 `{ items, total }`，`items` 可按 `net` 统计飞线网络。离线布线 0 error 不等于 EDA DRC 0，必须写入后在独立 `invoke` 复检。
 - 几何与离线校验分工：规划/重布预检运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.5`（留 `0.5 mil` 网格余量）；阶段 7 终检运行 `python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.0`（对齐嘉立创 `0.152 mm ≈ 5.984 mil` 基线，严查原生 DRC 不报的直角/锐角/同网盘中孔/孔径/环宽/内层 `20H`）；`python scripts/pcb_offline_drc.py tmp/pcb_snapshot.json --clusters --json tmp/offline_drc.json` 用于快速违例分簇；原理图前置运行 `python scripts/check_sch_graph.py tmp/sch_plan.json`；Gerber 死铜运行 `python scripts/check_gerber_g36.py manufacture/Gerber.zip --meta tmp/board_meta.json --min-vias 2`（凡已执行泪滴统一追加 `--expect-teardrops`）。
-- 泪滴策略（**原生 API 优先，脚本作无 API 版本兜底**）：若未来客户端升级开放了官方原生泪滴生成 API（可用 `probe_eda_api.js` 核查），直接调用原生 API 并停用脚本；当前无原生 API 版本下使用 `python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json` 与 `python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <绝对路径.eprj2>`（写前自动备份、原地写入与 DRC 复检回滚），详见 `pcb-rules.md` §6。
+- 泪滴策略（**原生 API 优先，脚本作无 API 版本兜底**）：若未来客户端升级开放了官方原生泪滴生成 API（可用 `probe_eda_api.js` 核查），直接调用原生 API 并停用脚本；当前无原生 API 版本下使用 `python scripts/add_teardrops.py plan tmp/pcb_snapshot.json -o tmp/teardrop_plan.json` 与 `python scripts/add_teardrops.py apply tmp/teardrop_plan.json --session <sessionId> --project <绝对路径.eprj2|.eprj3>`（写前自动备份、原地写入与 DRC 复检回滚），详见 `pcb-rules.md` §6。
 
-### 7.1 从 `.eprj2` 导出 PCB 快照与布局评分
+### 7.1 从 `.eprj2` / `.eprj3` 导出 PCB 快照与布局评分
 
-- `.eprj2` 的 `history_data` 不是可直接读取的设计 JSON；完整 PCB 几何通过 JLCEDA API 只读导出，禁止直接写 SQLite 或改文件后缀。
+- `.eprj2` 的 `history_data` 不是可直接读取的设计 JSON；`.eprj3` 的源文件是记录流，但完整 PCB 几何仍以 JLCEDA API 只读导出为准，禁止直接写 SQLite 或绕过 EDA API 改工程。
 - 用户未在编辑关键页面时可复用现有会话；若用户正在编辑，省略 `--session` 使用独立 headless 会话，避免切换用户页面：
 
 ```powershell
 python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --session <sessionId> --output tmp/pcb_snapshot.json
-python scripts/export_pcb_snapshot.py Project/<工程>.eprj2 --output tmp/pcb_snapshot.json
+python scripts/export_pcb_snapshot.py Project/<工程>.eprj3 --output tmp/pcb_snapshot.json
 python scripts/check_pcb_geom.py tmp/pcb_snapshot.json --via-smd-min 8.0 --clearance 6.0
 python scripts/score_pcb_layout.py tmp/pcb_snapshot.json --json
 ```
 
-- 省略 `--session` 时脚本尝试以 headless 方式打开 `.eprj2` 并自动关闭；若当前客户端未启动或文档未就绪，先打开 JLCEDA Pro 重试，或改用 `--visible`。
-- 多 PCB 工程用 `--board <名称或UUID>` 指定目标；快照只写入 `tmp/`，不写回 `.eprj2`。
+- 省略 `--session` 时脚本以 headless 方式打开 `.eprj2` / `.eprj3` 并自动关闭；脚本会重试等待工程树就绪。若当前客户端未启动或文档未就绪，先打开 JLCEDA Pro 重试，或改用 `--visible`。
+- `.eprj3` 可传工程目录（自动定位其中唯一的 `.eprj3` 索引）或索引文件本身；目录内有多个索引时必须显式指定索引文件。
+- 无 EDA 会话时，仅对 `.eprj3` 可用 `python scripts/parse_eprj3_board.py Project/<工程>.eprj3 --output tmp/pcb_snapshot_offline.json` 解析 `.epcb2` 记录流；输出带 `fidelity.authoritative=false`，只作只读诊断/advisory 预检，不能替代 API 快照或正式投板放行。`.eprj2` 不支持几何离线解析。
+- 多 PCB 工程用 `--board <名称或UUID>` 指定目标；快照只写入 `tmp/`，不写回工程。
 - `score_pcb_layout.py` 是启发式参考分，会纳入 `check_pcb_geom.py` 的几何错误；它不是 CuMind V11 模型分，不能替代原生 DRC、飞线和人工分层图检查。
 - 局部修线/整网重布闭环（普通低速 GPIO 默认走外层 `1,2` + 免费标准过孔 `12:24`，详见 `pcb-drc-cleanup-playbook.md` §3–§5）：
   ```powershell
@@ -209,7 +217,7 @@ const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(actualTab);
   分视图：`setLayerVisible/setLayerInvisible` 控制顶层 `[1,3,5,11,12]`、底层 `[2,4,6,11,12]`、内电层 `[16,11,12]`；严禁 `pcb.getPngFile`。
 
 - **原理图截图**：`eda.sch_ManufactureData.getPngFile({ resolution: { width: 2000~2200 } })`，配 `--timeout 120000`；宽 2800 易超时或坏图。先征得用户同意，用户编辑时不要导出。
-- **制造文件导出**：不要 `sys_FileSystem.saveFile`（弹原生保存框阻塞）。在 JS 中对 `getGerberFile / getBomFile / getPickAndPlaceFile` 返回的 `File` 调 `await file.arrayBuffer()` 转 Base64 回传，由 Python 直接写入 `manufacture/`。
+- **制造文件导出**：不要 `sys_FileSystem.saveFile`（弹原生保存框阻塞）。在 JS 中对 `getGerberFile / getBomFile / getPickAndPlaceFile` 返回的 `File` 调 `await file.arrayBuffer()` 转 Base64 回传，由 Python 直接写入 `manufacture/`。已封装为 `scripts/export_manufacture.py`：默认独立 headless `HALF_OFFLINE` 会话，输出 `Gerber.zip` / `BOM.csv` / `CPL.csv` 与含 SHA-256 的 `manufacture_manifest.json`。
 - 嘉立创导出的 `BOM.csv` / `CPL.csv` 是 **UTF-16LE + 制表符 `\t`** 编码；读取需按此解码。PCB 内部坐标单位 mil（`1 unit = 0.0254 mm`），`layer 1/2` 对应 CPL 的 `T/B`。
 
 ## 9. 会话与 CLI 常见问题
@@ -217,8 +225,9 @@ const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(actualTab);
 | 现象 | 原因 | 处理 |
 | :--- | :--- | :--- |
 | `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | 重启后 session 变化或标签页未激活 | 重新 `open --path` 取返回的 `value.sessionId`（或 `session list` 校验）；操作前 `openDocument(uuid)` + `activateDocument(tab)`，原理图配 `waitForAllDocsConsistent` |
+| `MODE_SWITCH_LOCKED` | V4.1.140 只允许切换 CLI 打开的会话，用户 GUI 窗口被锁定 | 不要切用户窗口；用 `open --path ... --mode half_offline` 新建 CLI 会话，并用 `mode query --session <id>` 复核 |
 | 对已打开页面调 `waitForDocumentReady` 卡 30s | 已就绪页不再触发 ready 事件 | 直接 `openDocument` + `activateDocument` |
 | `zoomToBoardOutline is not a function` | 挂错对象 | 用 `eda.pcb_Document.zoomToBoardOutline()`；原理图全图居中用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
-| 半离线保存后重启丢内容 | 只调了 `waitForAllDocsConsistent` 未 `save()`，或 `save()` 未落盘 | 显式 `save()` + `os.stat` 核对磁盘 `.eprj2` |
+| 半离线保存后重启丢内容 | 只调了 `waitForAllDocsConsistent` 未 `save()`，或 `save()` 未落盘 | 显式 `save()` + `os.stat` 核对磁盘 `.eprj2` 或 `.eprj3` 源文件 |
 | 刚 `save()` 后网表/DRC 异常 | 编译缓存未刷新 | 下一次独立 `invoke` 复检 |
 | `sch_SourcePrimitive*` 挂起超时 | 半离线桥接无响应 | 改用 `sch_Primitive*` |
