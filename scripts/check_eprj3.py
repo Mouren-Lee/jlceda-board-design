@@ -60,7 +60,9 @@ def parse_record_line(line):
     return prefix, payload
 
 
-def inspect_record_file(path, project_root, errors):
+def inspect_record_file(path, project_root, errors, warnings=None):
+    if warnings is None:
+        warnings = []
     if not path.is_file():
         errors.append(f"[FILE] missing source file: {path}")
         return {
@@ -75,6 +77,19 @@ def inspect_record_file(path, project_root, errors):
     record_types = Counter()
     docheads = []
     records = 0
+    current_doc_type = None
+    doc_pour_ids = set()
+    doc_poured_refs = []
+
+    def flush_doc_refs():
+        for line_no, parent_id in doc_poured_refs:
+            if parent_id not in doc_pour_ids:
+                warnings.append(
+                    f"[REF_DANGLING] {path.name}:{line_no}: POURED references missing parent POUR '{parent_id}'"
+                )
+        doc_pour_ids.clear()
+        doc_poured_refs.clear()
+
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except OSError as exc:
@@ -101,6 +116,9 @@ def inspect_record_file(path, project_root, errors):
         record_type = str(prefix.get("type", ""))
         record_types[record_type] += 1
         if record_type == "DOCHEAD":
+            if current_doc_type == "PCB":
+                flush_doc_refs()
+            current_doc_type = payload.get("docType")
             docheads.append(
                 {
                     "docType": payload.get("docType"),
@@ -108,6 +126,19 @@ def inspect_record_file(path, project_root, errors):
                     "editVersion": payload.get("editVersion"),
                 }
             )
+        elif current_doc_type == "PCB":
+            if record_type == "POUR" and prefix.get("id"):
+                doc_pour_ids.add(str(prefix["id"]))
+            elif record_type == "POURED" and isinstance(prefix.get("id"), str) and prefix["id"].startswith("["):
+                try:
+                    arr = json.loads(prefix["id"])
+                    if isinstance(arr, list) and len(arr) >= 2 and arr[1]:
+                        doc_poured_refs.append((line_number, str(arr[1])))
+                except json.JSONDecodeError:
+                    pass
+
+    if current_doc_type == "PCB":
+        flush_doc_refs()
 
     if not docheads:
         errors.append(f"[RECORD] {path}: no DOCHEAD record found")
@@ -292,9 +323,9 @@ def check_project(project_path):
     sources, configs = source_paths(project_root, profile, errors)
 
     for source in sources:
-        report["sources"].append(inspect_record_file(source, project_root, errors))
+        report["sources"].append(inspect_record_file(source, project_root, errors, warnings))
     for config in configs:
-        report["configs"].append(inspect_record_file(config, project_root, errors))
+        report["configs"].append(inspect_record_file(config, project_root, errors, warnings))
 
     expected = {source.resolve() for source in sources}
     for source in project_root.rglob("*"):

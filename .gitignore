@@ -1,6 +1,10 @@
 .codegraph/
+.jlceda_tmp/
 __pycache__/
 *.pyc
 backup/
 tmp/
+manufacture/
 datasource/
+*.eprj2
+*.eprj3

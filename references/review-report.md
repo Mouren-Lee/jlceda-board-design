@@ -9,11 +9,11 @@
 1. `check_pcb_geom.py`：八方向、135° 拐角、过孔避让、钻孔/环宽、异网净距、内层 20H 硬门禁。
 2. `pcb_offline_drc.py`：6.0 mil 净距预检与并查集聚类。
 3. `score_pcb_layout.py`：布局启发式评分与模块凝聚度。
-4. 路线提示：碎片线段、长 45° 斜线、未拆段 T 型分支、悬空线头、穿器件中心、同网并行冗余、焊盘出线方向（RT-32）、回流地孔距离（L18）。
+4. 路线与版面提示：碎片线段、长 45° 斜线、未拆段 T 型分支、悬空线头、穿器件中心、同网并行冗余、焊盘出线方向（RT-32）、回流地孔距离（L18）、丝印压焊盘（PL-22）以及 QFN/PowerPAD 底部散热盘导热孔工艺复核（GEO-05B）。
 
 报告只读取 snapshot，不打开或写入工程，不替代 EDA 原生 `pcb_Drc.checkDetailed()`；传入 `--gerber` 时会解析 Gerber 的一致性与 G36 铜区，但不解析 BOM 或 CPL。`delivery_status=local_gates_passed` 只说明已评估的本地规则全部通过，**不等于可以投板**；投板前仍须完成原生 DRC、Gerber 死铜和制造文件一致性检查。
 
-`hard_gate_status` 只反映硬门禁：
+`hard_gate_status` 只反映已评估的硬门禁（默认为几何/离线 DRC；传入 `--native-drc` / `--gerber` 后同时计入 `DRC-01-NATIVE`、`RAT-01-NATIVE`、`GER-01-CONSISTENCY`、`GER-02-G36`）：
 
 - `fail`：至少一条硬规则失败，`delivery_status=blocked`。
 - `unverified`：硬规则需要的数据缺失，`hard_gate_status=unverified`。
@@ -36,7 +36,7 @@
 - `source`、`evidence_fields`
 - 可选 `when` / `requires` 条件
 
-`status=planned` 的条目只记录待实现能力（当前为 PW-10 开关节点铜面积、PL-22 丝印重叠），不参与规则评估。
+`status=planned` 的条目只记录待实现能力（当前为 PW-10 开关节点铜面积；`PL-22-SILK-OVERLAP` 已随快照 `silkscreen` 扩展升级为 `active`），不参与规则评估。
 
 核心阈值目前包括：最终几何净距 `6.0 mil`、规划余量 `6.5 mil`、离线 DRC `6.0 mil`、过孔离 SMD `8.0 mil`、钻孔 `11.8 mil`、环宽差 `7.8 mil`、内层 20H `31.4 mil`。提示项阈值包括碎片段 `0.5 mm`、长 45° 斜线 `3.0 mm`、端点吸附容差 `0.6 mil`、穿器件中心 `0.35 mm`、同网平行线宽因子 `2W`、最小重叠 `0.5 mm`、焊盘出线直段 `0.20 mm`、回流地孔中心距 `1.0 mm`。
 
@@ -97,4 +97,4 @@ HTML（HyperText Markup Language，超文本标记语言）报告是单文件，
 原生 DRC 修复的“反弹或连续两次未下降即熔断并回滚”已由 `scripts/drc_guard.py` 提供，使用方式见 `references/pcb-drc-cleanup-playbook.md` §2.1。`.eprj3` 只读记录流解析已由 `scripts/parse_eprj3_board.py` 提供，输出非权威 board model，仅用于无 EDA 会话的只读诊断/CI 夹具；不得替代实时 API 快照、写入或正式投板放行。以下项目仍未实现：
 
 - `.eprj2` 几何离线解析（`history_data.dataStr` 为不透明二进制，不在支持范围）。
-- `PW-10` 开关节点铜面积、`PL-22` 丝印重叠已登记为 `status=planned`，待快照补充网络角色或丝印几何后再实现。
+- `PW-10` 开关节点铜面积已登记为 `status=planned`，待快照补充网络角色与局部铜皮归属模型后再实现。

@@ -169,7 +169,7 @@ class TestRuleSourceConvergence(unittest.TestCase):
             for rule in self.registry["rules"]
             if rule.get("status") == "planned"
         }
-        self.assertEqual(planned, {"PW-10-SWITCH-NODE-AREA", "PL-22-SILK-OVERLAP"})
+        self.assertEqual(planned, {"PW-10-SWITCH-NODE-AREA"})
         evaluated = {
             result["id"] for result in evaluate_rules(self.registry, {}, scope="pcb")
         }
@@ -635,6 +635,157 @@ class TestPcbReviewReport(unittest.TestCase):
         self.assertEqual(report["gates"]["geometry"]["clearance_mil"], 6.5)
         self.assertEqual(report["gates"]["geometry"]["summary"]["total_errors"], 3)
         self.assertEqual(report["hard_gate_status"], "fail")
+
+    def test_nested_native_drc_envelope_compatibility(self):
+        nested_payload = {
+            "ok": True,
+            "value": {
+                "ratTotal": 0,
+                "ratNets": {},
+                "drc": {
+                    "state": "passed",
+                    "totalCount": 0,
+                    "violations": [],
+                    "groups": [{"name": "Clearance Error", "count": 0}],
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as temp_dir:
+            native_path = Path(temp_dir) / "nested_drc.json"
+            native_path.write_text(
+                json.dumps(nested_payload, ensure_ascii=False), encoding="utf-8"
+            )
+            report = review_snapshot(
+                load_fixture("stm32f103c8t6_minsys_snapshot.json"),
+                self.registry,
+                self.registry_path,
+                native_drc_path=native_path,
+            )
+        self.assertEqual(report["gates"]["native_drc"]["total_count"], 0)
+        self.assertEqual(report["gates"]["native_drc"]["ratline_count"], 0)
+        results = {item["id"]: item for item in report["rule_results"]}
+        self.assertEqual(results["DRC-01-NATIVE"]["status"], "pass")
+        self.assertEqual(results["RAT-01-NATIVE"]["status"], "pass")
+
+    def test_thermal_ep_via_exempts_p0_while_regular_smd_via_blocks(self):
+        qfn_ep = {
+            "id": "U1.57",
+            "net": "GND",
+            "layer": 1,
+            "x": 500.0,
+            "y": -500.0,
+            "w": 130.0,
+            "h": 130.0,
+            "rot": 0.0,
+            "shape": "RECT",
+            "pad_number": "57",
+        }
+        regular_smd = {
+            "id": "R1.1",
+            "net": "GND",
+            "layer": 1,
+            "x": 800.0,
+            "y": -500.0,
+            "w": 32.0,
+            "h": 35.0,
+            "rot": 0.0,
+            "shape": "RECT",
+            "pad_number": "1",
+        }
+        ep_via = {
+            "id": "v_ep",
+            "net": "GND",
+            "x": 500.0,
+            "y": -500.0,
+            "outer_dia": 24.0,
+            "drill_dia": 12.0,
+        }
+        snap_ep = minimal_snapshot(vias=[ep_via], pads=[qfn_ep, regular_smd])
+        report_ep = review_snapshot(snap_ep, self.registry, self.registry_path)
+        self.assertEqual(report_ep["hard_gate_status"], "pass")
+        self.assertEqual(report_ep["delivery_status"], "review_required")
+        res_ep = {item["id"]: item for item in report_ep["rule_results"]}
+        self.assertEqual(res_ep["GEO-05-VIA-SMD"]["status"], "pass")
+        self.assertEqual(res_ep["GEO-05B-THERMAL-EP-VIA"]["status"], "fail")
+        self.assertEqual(res_ep["GEO-05B-THERMAL-EP-VIA"]["observed"], 1)
+
+        bad_via = {
+            "id": "v_bad",
+            "net": "GND",
+            "x": 800.0,
+            "y": -500.0,
+            "outer_dia": 24.0,
+            "drill_dia": 12.0,
+        }
+        snap_bad = minimal_snapshot(vias=[bad_via], pads=[qfn_ep, regular_smd])
+        report_bad = review_snapshot(snap_bad, self.registry, self.registry_path)
+        self.assertEqual(report_bad["hard_gate_status"], "fail")
+        self.assertEqual(report_bad["delivery_status"], "blocked")
+
+    def test_silkscreen_pad_overlap_rule_pl22(self):
+        pad = {
+            "id": "R1.1",
+            "net": "SIG",
+            "layer": 1,
+            "x": 200.0,
+            "y": -200.0,
+            "w": 30.0,
+            "h": 30.0,
+            "rot": 0.0,
+            "shape": "RECT",
+            "pad_number": "1",
+        }
+        snap = minimal_snapshot(pads=[pad])
+        snap["silkscreen"] = [
+            {
+                "id": "s1",
+                "layer": 3,
+                "text": "R1",
+                "x": 200.0,
+                "y": -200.0,
+                "bbox": [190.0, -210.0, 210.0, -190.0],
+            }
+        ]
+        report = review_snapshot(snap, self.registry, self.registry_path)
+        self.assertTrue(report["coverage"]["silkscreen_included"])
+        results = {item["id"]: item for item in report["rule_results"]}
+        self.assertEqual(results["PL-22-SILK-OVERLAP"]["status"], "fail")
+        self.assertEqual(results["PL-22-SILK-OVERLAP"]["observed"], 1)
+
+        snap["silkscreen"][0]["bbox"] = [250.0, -210.0, 280.0, -190.0]
+        clean_report = review_snapshot(snap, self.registry, self.registry_path)
+        clean_results = {item["id"]: item for item in clean_report["rule_results"]}
+        self.assertEqual(clean_results["PL-22-SILK-OVERLAP"]["status"], "pass")
+
+    def test_wide_power_track_short_detected_by_offline_drc(self):
+        snap = minimal_snapshot(
+            tracks=[
+                {"id": "t1", "net": "+5V", "layer": 1, "x1": 100.0, "y1": -100.0, "x2": 300.0, "y2": -100.0, "width": 40.0},
+                {"id": "t2", "net": "GND", "layer": 1, "x1": 100.0, "y1": -136.0, "x2": 300.0, "y2": -136.0, "width": 40.0},
+            ]
+        )
+        violations = pcb_offline_drc.check(snap, 6.0)
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0]["type"], "TT")
+        self.assertLess(violations[0]["gap"], 0.0)
+
+    def test_stage4_unrouted_layout_score_and_pad_collision(self):
+        c1 = {"id": "u1", "designator": "U1", "layer": 1, "x": 300.0, "y": -300.0, "pad_ids": ["u1p1"]}
+        c2 = {"id": "u2", "designator": "U2", "layer": 1, "x": 360.0, "y": -300.0, "pad_ids": ["u2p1"]}
+        p1 = {"id": "u1p1", "net": "A", "layer": 1, "x": 300.0, "y": -300.0, "w": 100.0, "h": 100.0, "shape": "RECT"}
+        p2 = {"id": "u2p1", "net": "B", "layer": 1, "x": 360.0, "y": -300.0, "w": 100.0, "h": 100.0, "shape": "RECT"}
+        colliding = minimal_snapshot(components=[c1, c2], pads=[p1, p2])
+        res_col = score_pcb_layout.score_layout(colliding)
+        self.assertEqual(res_col["stage"], "placement")
+        self.assertEqual(len(res_col["metrics"]["pad_bbox_collisions"]), 1)
+
+        c2_far = {**c2, "x": 600.0}
+        p2_far = {**p2, "x": 600.0}
+        clean = minimal_snapshot(components=[c1, c2_far], pads=[p1, p2_far])
+        res_clean = score_pcb_layout.score_layout(clean)
+        self.assertEqual(res_clean["stage"], "placement")
+        self.assertEqual(res_clean["metrics"]["pad_bbox_collisions"], [])
+        self.assertGreaterEqual(res_clean["score"], 85.0)
 
 
 class TestHtmlReport(unittest.TestCase):

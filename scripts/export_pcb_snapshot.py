@@ -19,7 +19,20 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_EXE = r"D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe"
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from _eda_client import (
+    DEFAULT_EXE,
+    close_owned_session,
+    extract_session,
+    open_half_offline_session,
+    parse_envelope,
+    resolve_exe,
+    resolve_project_index as resolve_project,
+    run_command,
+)
 
 JS_SOURCE = r"""
 const plain = (value) => value == null ? value : JSON.parse(JSON.stringify(value));
@@ -58,12 +71,100 @@ const components = await eda.pcb_PrimitiveComponent.getAll();
 const layers = await eda.pcb_Layer.getAllLayers();
 const nets = await eda.pcb_Net.getAllNets();
 const polylines = await eda.pcb_PrimitivePolyline.getAll();
-let pourBorders = [], poureds = [], regions = [], fills = [], strings = [];
+let pourBorders = [], poureds = [], regions = [], fills = [], strings = [], attrs = [];
 try { pourBorders = (await eda.pcb_PrimitivePour.getAll()) || []; } catch (e) {}
 try { poureds = (await eda.pcb_PrimitivePoured.getAll()) || []; } catch (e) {}
 try { regions = (await eda.pcb_PrimitiveRegion.getAll()) || []; } catch (e) {}
 try { fills = (await eda.pcb_PrimitiveFill.getAll()) || []; } catch (e) {}
 try { strings = (await eda.pcb_PrimitiveString.getAll()) || []; } catch (e) {}
+try { attrs = (await eda.pcb_PrimitiveAttribute.getAll()) || []; } catch (e) {}
+
+const estimateTextBBox = (x, y, text, fontSize, rot) => {
+  const s = String(text || "");
+  const h = Math.max(Number(fontSize) || 30, 10);
+  const w = Math.max(s.length * h * 0.62, h * 0.5);
+  const rad = ((Number(rot) || 0) * Math.PI) / 180;
+  const hw = (Math.abs(Math.cos(rad)) * w + Math.abs(Math.sin(rad)) * h) * 0.5;
+  const hh = (Math.abs(Math.sin(rad)) * w + Math.abs(Math.cos(rad)) * h) * 0.5;
+  return [
+    Math.round((x - hw) * 100) / 100,
+    Math.round((y - hh) * 100) / 100,
+    Math.round((x + hw) * 100) / 100,
+    Math.round((y + hh) * 100) / 100,
+  ];
+};
+
+const querySingleBBox = async (id, fallback) => {
+  if (!id || !eda.pcb_Primitive || typeof eda.pcb_Primitive.getPrimitivesBBox !== "function") {
+    return fallback;
+  }
+  try {
+    const bb = plain(await eda.pcb_Primitive.getPrimitivesBBox([id]));
+    if (bb && typeof bb.minX === "number" && typeof bb.maxX === "number") {
+      return [bb.minX, bb.minY, bb.maxX, bb.maxY];
+    }
+    if (Array.isArray(bb) && bb.length >= 4) {
+      return [Number(bb[0]), Number(bb[1]), Number(bb[2]), Number(bb[3])];
+    }
+  } catch (e) {}
+  return fallback;
+};
+
+const silkscreenRows = [];
+for (const str of (strings || [])) {
+  const layer = str.getState_Layer ? str.getState_Layer() : str.layer;
+  if (layer !== 3 && layer !== 4) continue;
+  const id = str.getState_PrimitiveId ? str.getState_PrimitiveId() : str.primitiveId;
+  const text = str.getState_Text ? str.getState_Text() : (str.text ?? "");
+  if (!String(text || "").trim()) continue;
+  const x = Number(str.getState_X ? str.getState_X() : (str.x ?? 0));
+  const y = Number(str.getState_Y ? str.getState_Y() : (str.y ?? 0));
+  const fontSize = Number(str.getState_FontSize ? str.getState_FontSize() : (str.fontSize ?? 35));
+  const rot = Number(str.getState_Rotation ? str.getState_Rotation() : (str.rotation ?? 0));
+  const bbox = await querySingleBBox(id, estimateTextBBox(x, y, text, fontSize, rot));
+  silkscreenRows.push({
+    id,
+    kind: "string",
+    layer,
+    text,
+    x,
+    y,
+    rotation: rot,
+    font_size: fontSize,
+    bbox,
+  });
+}
+for (const attr of (attrs || [])) {
+  const layer = attr.getState_Layer ? attr.getState_Layer() : attr.layer;
+  if (layer !== 3 && layer !== 4) continue;
+  const visible = attr.getState_Visible
+    ? attr.getState_Visible()
+    : (attr.getState_ValueVisible ? attr.getState_ValueVisible() : (attr.visible ?? attr.valueVisible ?? true));
+  if (!visible) continue;
+  const id = attr.getState_PrimitiveId ? attr.getState_PrimitiveId() : attr.primitiveId;
+  const text = attr.getState_Value ? attr.getState_Value() : (attr.value ?? attr.text ?? "");
+  if (!String(text || "").trim()) continue;
+  const x = Number(attr.getState_X ? attr.getState_X() : (attr.x ?? 0));
+  const y = Number(attr.getState_Y ? attr.getState_Y() : (attr.y ?? 0));
+  const fontSize = Number(attr.getState_FontSize ? attr.getState_FontSize() : (attr.fontSize ?? 35));
+  const rot = Number(attr.getState_Rotation ? attr.getState_Rotation() : (attr.rotation ?? 0));
+  const parentId = attr.getState_ParentPrimitiveId
+    ? attr.getState_ParentPrimitiveId()
+    : (attr.parentPrimitiveId ?? null);
+  const bbox = await querySingleBBox(id, estimateTextBBox(x, y, text, fontSize, rot));
+  silkscreenRows.push({
+    id,
+    kind: "attribute",
+    parent_id: parentId,
+    layer,
+    text,
+    x,
+    y,
+    rotation: rot,
+    font_size: fontSize,
+    bbox,
+  });
+}
 
 const componentRows = [];
 for (const component of (components || [])) {
@@ -208,131 +309,28 @@ return {
     rule_type: plain(reg.getState_RuleType ? reg.getState_RuleType() : reg.ruleType),
     polygon: plain(reg.getState_Polygon ? reg.getState_Polygon() : reg.polygon),
   })),
+  silkscreen: silkscreenRows,
   extra_counts: {
     pours: pourRows.length,
     pour_fills: pourRows.reduce((total, pour) => total + (pour.fill_count || 0), 0),
     regions: (regions || []).length,
     teardrop_or_fills: (fills || []).length,
     silkscreen_strings: (strings || []).length,
+    silkscreen_items: silkscreenRows.length,
   },
 };
 """
 
 
-def resolve_exe():
-    env_exe = os.environ.get("LCEDA_PRO")
-    if env_exe:
-        return env_exe
-    for name in ("lceda-pro", "lceda-pro.exe"):
-        found = shutil.which(name)
-        if found:
-            return found
-    return DEFAULT_EXE
-
-
-def resolve_project(project):
-    """Resolve an .eprj2 file or an .eprj3 directory/index to the index path."""
-    path = Path(project).expanduser()
-    if not path.exists():
-        raise RuntimeError(f"project path not found: {path}")
-    if path.is_dir():
-        candidates = sorted(
-            item
-            for item in path.iterdir()
-            if item.is_file() and item.suffix.lower() == ".eprj3"
-        )
-        if len(candidates) == 1:
-            return candidates[0].resolve()
-        if not candidates:
-            raise RuntimeError(f"no .eprj3 index found in project directory: {path}")
-        raise RuntimeError(
-            f"multiple .eprj3 index files found in project directory: {path}"
-        )
-    if path.suffix.lower() not in (".eprj2", ".eprj3"):
-        raise RuntimeError(f"unsupported project file type: {path}")
-    return path.resolve()
-
-
-def run_command(exe, args, timeout):
-    return subprocess.run(
-        [exe, *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
-
-
-def parse_envelope(text):
-    text = (text or "").strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    for line in reversed(text.splitlines()):
-        line = line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            return json.loads(line)
-        except json.JSONDecodeError:
-            continue
-    return None
-
-
-def extract_session(value):
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        for key in ("session", "sessionId", "session_id", "id"):
-            candidate = value.get(key)
-            if isinstance(candidate, (str, int)) and str(candidate):
-                return str(candidate)
-        for child in value.values():
-            found = extract_session(child)
-            if found:
-                return found
-    if isinstance(value, list):
-        for child in value:
-            found = extract_session(child)
-            if found:
-                return found
-    return None
-
-
 def open_session(exe, project, headless, timeout):
-    args = [
-        "open",
-        "--path",
-        str(project.resolve()),
-        "--headless",
-        "true" if headless else "false",
-        "--mode",
-        "half_offline",
-    ]
-    process = run_command(exe, args, timeout)
-    envelope = parse_envelope(process.stdout) or parse_envelope(process.stderr)
-    if process.returncode != 0 or not envelope or not envelope.get("ok"):
-        message = process.stderr.strip() or process.stdout.strip() or "open failed"
-        raise RuntimeError(message)
-    session = extract_session(envelope.get("value")) or extract_session(envelope)
-    if not session:
-        raise RuntimeError("open succeeded but no session id was returned")
+    session, _, _ = open_half_offline_session(
+        exe, project, headless=headless, timeout=timeout
+    )
     return session
 
 
 def close_session(exe, session):
-    try:
-        run_command(
-            exe,
-            ["session", "close", "--session", session, "--destroy", "true"],
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError):
-        pass
+    close_owned_session(exe, session, spawned_by_us=False)
 
 
 def invoke_snapshot(exe, session, timeout, board=None):
@@ -395,15 +393,21 @@ def export_snapshot(
         raise RuntimeError("provide a project path or --session")
 
     owned_session = False
+    spawned_by_us = False
+    owner_proc = None
     if not session:
-        session = open_session(exe, project, headless, timeout=60)
+        session, spawned_by_us, owner_proc = open_half_offline_session(
+            exe, project, headless=headless, timeout=60
+        )
         owned_session = True
 
     try:
         data = invoke_snapshot(exe, session, timeout, board=board)
     finally:
         if owned_session and not keep_session:
-            close_session(exe, session)
+            close_owned_session(
+                exe, session, spawned_by_us=spawned_by_us, owner_proc=owner_proc
+            )
 
     snapshot = {
         "schema": "jlceda-pcb-snapshot-v1",
@@ -423,6 +427,7 @@ def export_snapshot(
         "outline": data.get("outline", []),
         "pours": data.get("pours", []),
         "regions": data.get("regions", []),
+        "silkscreen": data.get("silkscreen", []),
         "extra_counts": data.get("extra_counts", {}),
     }
     snapshot["counts"] = {
@@ -437,6 +442,7 @@ def export_snapshot(
             "outline",
             "pours",
             "regions",
+            "silkscreen",
         )
     }
     return snapshot

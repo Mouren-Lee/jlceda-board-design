@@ -11,7 +11,7 @@
 | 领域层 | `jlceda-board-design` | 需求冻结、原理图/PCB 设计规则、HALF_OFFLINE 安全流程、候选布局比较、几何检查、Gerber 检查、投板门禁 |
 | CLI 基础层 | `easyeda-cli-skill` | 客户端检测、版本感知的命令发现、会话生命周期、安全打开/关闭、常规导出 |
 | 格式基础层 | `easyeda-format-skill` | `.eprj3`、`.esch2`、`.epcb2` 等格式的类型查询、源文件生成和 JSON Schema 校验 |
-| API 参考 / 扩展开发层 | `easyeda-api-skill` | 结构化 API 参考、扩展开发文档；v2.x 不再包含 WebSocket Bridge，实时 MCP/HTTP 操作由官方 `run-api-gateway` 扩展提供 |
+| API 参考 / 扩展开发层 | `easyeda-api-skill` | 结构化 API 参考、扩展开发文档；v2.x 不再包含旧 WebSocket Bridge，实时 MCP/HTTP 可直接使用客户端原生 `lceda-pro --mcp stdio\|http` 或官方 `run-api-gateway` 扩展 |
 | 扩展开发层 | `extension-dev-skill` | `pro-api-sdk`、`.eext` 扩展构建与调试 |
 
 CuMind 不在默认依赖链中；它只在存在受支持格式（如 `.epro2`、`.epcb2`、`.eprj3`）时作为可选外部评分器。
@@ -33,7 +33,8 @@ CuMind 不在默认依赖链中；它只在存在受支持格式（如 `.epro2`�
 ## 接入原则
 
 1. **领域层决定“做什么”**：硬件规则、安全门禁和交付标准由本仓库定义，官方 Skill 提供工具能力。
-2. **CLI 是共同执行通道**：默认通过 `lceda-pro` CLI 与 EDA 交互；需要实时 MCP/HTTP 操作时使用官方 `run-api-gateway` 扩展，不在本仓库内置桥接服务。
+2. **CLI / 原生 MCP 是共同执行通道**：默认通过 `lceda-pro` CLI（或客户端原生 `lceda-pro --mcp stdio\|http`）与 EDA 交互；扩展侧实时 HTTP 网关亦可使用官方 `run-api-gateway` 扩展，不在本仓库另建私有桥接服务。
+   - **与 `easyeda-cli` 的 `SCH_Source*` 协同规则**：在 V4.1.140 中必须先等待 `eda.dmt_Project.waitForReady()` 返回 `true`，随后调用 `sch_SourcePin.getGeometry` / `sch_SourceDocument.waitForPersistReady` 等只读或持久化屏障接口可在数十毫秒内稳定返回；画布图元批量创建继续推荐本仓库充分验证的 `sch_Primitive*`（若使用 `sch_Source*` 写入，必须按 `easyeda-cli` 要求等待 `waitForPersistReady` 与 `waitForAllDocsConsistent`）。
 3. **格式层提前拦截错误**：生成 `.eprj3`/`.esch2`/`.epcb2` 时，优先用官方格式 Skill 或 `format validate` 在打开 EDA 前校验。
 4. **不复制官方 Skill**：以伴生 Skill 或外部工具方式使用，避免同步维护和许可证风险；安装、版本和许可证以各自仓库为准。
 5. **不绕过 EDA API 写工程**：`.eprj2` 的 `history_data` 不是公开几何接口；`.eprj3` 源文件虽为记录流，但编辑器打开时会双向同步。结构审计只读；正式几何快照、工程修改和验收仍必须通过 EDA API，`scripts/parse_eprj3_board.py` 的记录流解析只作无 EDA 会话的 advisory 诊断，不替代 API 快照或正式放行。
@@ -53,8 +54,10 @@ CuMind 不在默认依赖链中；它只在存在受支持格式（如 `.epro2`�
 `scripts/install_companions.py` 默认只打印安装计划，不下载、不写入；只有显式传入 `--yes` 才执行。默认只安装推荐的两个 Skill，并固定到脚本内的 Git 提交：
 
 ```powershell
-python scripts/install_companions.py                         # 预览
+python scripts/install_companions.py                         # 预览默认目标目录
+python scripts/install_companions.py --all-targets           # 预览所有已检测到的 Agent 技能目录
 python scripts/install_companions.py --yes                   # 安装 easyeda-cli + easyeda-format
+python scripts/install_companions.py --all-targets --yes     # 同步安装至所有已检测 Agent 目录（如 CODEX_HOME + ~/.agents/skills）
 python scripts/install_companions.py --yes --with-api        # 额外安装 easyeda-api
 python scripts/install_companions.py --yes --all             # 安装四个官方 Skill
 python scripts/install_companions.py --target <skills-dir> --yes

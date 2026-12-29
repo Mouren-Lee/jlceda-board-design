@@ -13,18 +13,23 @@ import shutil
 import subprocess
 import sys
 
-DEFAULT_EXE = r"D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe"
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+try:
+    from _eda_client import DEFAULT_EXE, resolve_exe
+except ImportError:
+    DEFAULT_EXE = r"D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe"
 
-
-def resolve_exe():
-    env_exe = os.environ.get("LCEDA_PRO")
-    if env_exe:
-        return env_exe
-    for name in ("lceda-pro", "lceda-pro.exe"):
-        found = shutil.which(name)
-        if found:
-            return found
-    return DEFAULT_EXE
+    def resolve_exe():
+        env_exe = os.environ.get("LCEDA_PRO")
+        if env_exe:
+            return env_exe
+        for name in ("lceda-pro", "lceda-pro.exe"):
+            found = shutil.which(name)
+            if found:
+                return found
+        return DEFAULT_EXE
 
 
 def main():

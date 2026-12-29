@@ -23,12 +23,12 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from export_pcb_snapshot import (
-    close_session,
-    extract_session,
+from _eda_client import (
+    close_owned_session,
+    open_half_offline_session,
     parse_envelope,
     resolve_exe,
-    resolve_project,
+    resolve_project_index as resolve_project,
     run_command,
 )
 
@@ -208,16 +208,22 @@ def export_manufacture(
         raise RuntimeError(f"lceda-pro executable not found: {exe}")
 
     owned_session = False
+    spawned_by_us = False
+    owner_proc = None
     session_id = session
     if not session_id:
-        session_id = _open_project_session(exe, project, headless)
+        session_id, spawned_by_us, owner_proc = open_half_offline_session(
+            exe, project, headless=headless, timeout=60
+        )
         owned_session = True
 
     try:
         result = _invoke_export(exe, session_id, timeout, board=board)
     finally:
         if owned_session and not keep_session:
-            close_session(exe, session_id)
+            close_owned_session(
+                exe, session_id, spawned_by_us=spawned_by_us, owner_proc=owner_proc
+            )
 
     output_dir = Path(output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)

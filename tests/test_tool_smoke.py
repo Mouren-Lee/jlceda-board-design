@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -166,6 +167,165 @@ class TestToolSmoke(unittest.TestCase):
             self.assertEqual(report["summary"]["pins"], 2)
             self.assertEqual(report["summary"]["wires"], 1)
             self.assertEqual(report["summary"]["errors"], 0)
+
+    def test_check_sch_graph_layout_collision_and_hardware_erc(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            plan_path = Path(temp_dir) / "sch_erc.json"
+            plan = {
+                "components": [
+                    {"designator": "U1", "name": "STM32F103C8T6", "body_bbox": [300, 100, 400, 250]},
+                    {"designator": "D1", "name": "USBLC6-2SC6"},
+                ],
+                "pins": [
+                    {"id": "U1.44", "designator": "U1", "pin_name": "BOOT0", "net": "+3V3", "x": 100, "y": 200, "nc": False},
+                    {"id": "U1.42", "designator": "U1", "pin_name": "PB6", "net": "I2C1_SCL", "x": 100, "y": 150, "nc": False},
+                    {"id": "U2.1", "designator": "U2", "pin_name": "SCL", "net": "I2C1_SCL", "x": 200, "y": 150, "nc": False},
+                    {"id": "Y2.1", "designator": "Y2", "pin_name": "1", "net": "PC14", "x": 100, "y": 100, "nc": False},
+                    {"id": "H1.5", "designator": "H1", "pin_name": "5", "net": "PC14", "x": 200, "y": 100, "nc": False},
+                    {"id": "D1.5", "designator": "D1", "pin_name": "VBUS", "net": "+12V", "x": 100, "y": 50, "nc": False},
+                ],
+                "wires": [
+                    {"net": "+3V3", "x1": 100, "y1": 200, "x2": 150, "y2": 200},
+                    {"net": "I2C1_SCL", "x1": 100, "y1": 150, "x2": 200, "y2": 150},
+                    {"net": "PC14", "x1": 100, "y1": 100, "x2": 200, "y2": 100},
+                    {"net": "+12V", "x1": 100, "y1": 50, "x2": 150, "y2": 50},
+                ],
+                "flags": [
+                    {"net": "+3V3", "x": 150, "y": 200, "type": "Power"},
+                    {"net": "+12V", "x": 150, "y": 50, "type": "Power"},
+                ],
+                "labels": [],
+                "texts": [
+                    {"id": "txt1", "kind": "component_attr", "parent_designator": "C4", "text": "100nF", "bbox": [130, 145, 170, 155]}
+                ],
+            }
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            process = run_script("check_sch_graph.py", plan_path, "--json")
+            self.assertEqual(process.returncode, 0, process.stderr or process.stdout)
+            report = json.loads(process.stdout)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["summary"]["layout_collisions"], 1)
+            self.assertEqual(report["summary"]["hardware_erc_warnings"], 4)
+
+            strict_proc = run_script("check_sch_graph.py", plan_path, "--json", "--strict-layout")
+            self.assertEqual(strict_proc.returncode, 1)
+
+    def test_check_eprj3_detects_dangling_poured(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "DanglingPour.eprj3"
+            root.mkdir()
+            index = {
+                "format": "folder",
+                "name": "DanglingPour",
+                "profile": {
+                    "boards": {"b1": {"title": "Board1"}},
+                    "schematics": {},
+                    "sheets": {},
+                    "pcbs": {"p1": {"title": "PCB1", "board": "b1"}},
+                    "panels": {},
+                },
+            }
+            (root / "DanglingPour.eprj3").write_text(json.dumps(index), encoding="utf-8")
+            pcb_path = root / "pcb" / "PCB1.epcb2"
+            pcb_path.parent.mkdir(parents=True)
+            pcb_path.write_text(
+                '{"type":"DOCHEAD","ticket":1}||{"docType":"PCB","uuid":"p1"}|\n'
+                '{"type":"POURED","id":"[\\"POURED\\",\\"missing_pour\\"]"}||{"pourFill":[]}|\n',
+                encoding="utf-8",
+            )
+            process = run_script("check_eprj3.py", root, "--json")
+            self.assertEqual(process.returncode, 0)
+            report = json.loads(process.stdout)
+            self.assertTrue(report["passed"])
+            self.assertEqual(len(report["warnings"]), 1)
+            self.assertIn("[REF_DANGLING]", report["warnings"][0])
+
+    def test_live_smoke_runner_cli_and_content_digest(self):
+        import run_live_smoke
+
+        help_proc = subprocess.run(
+            [sys.executable, str(TEST_DIR / "run_live_smoke.py"), "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        self.assertIn("--skip-manufacture", help_proc.stdout)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "DigestBoard_eprj3"
+            (root / "pcb").mkdir(parents=True)
+            idx = root / "DigestBoard_eprj3.eprj3"
+            idx.write_text('{"format":"folder"}', encoding="utf-8")
+            epcb = root / "pcb" / "PCB1.epcb2"
+            epcb.write_text("line1\n", encoding="utf-8")
+            d1 = run_live_smoke.compute_project_content_digest(idx)
+            d2 = run_live_smoke.compute_project_content_digest(root)
+            self.assertEqual(d1["kind"], "directory")
+            self.assertEqual(d1["sha256"], d2["sha256"])
+            epcb.write_text("line1_modified\n", encoding="utf-8")
+            d3 = run_live_smoke.compute_project_content_digest(root)
+            self.assertNotEqual(d1["sha256"], d3["sha256"])
+
+            # Ensure check_eprj2 signature called by run_live_smoke works cleanly
+            import check_eprj2
+
+            missing_eprj2 = Path(temp_dir) / "Missing.eprj2"
+            eprj2_rep = check_eprj2.check_project(missing_eprj2, scan_backup=False)
+            self.assertFalse(eprj2_rep["passed"])
+
+    def test_export_sch_wire_line_normalization(self):
+        import check_sch_graph
+        import export_sch_snapshot
+
+        # 1. Continuous 3-point L-shaped polyline (6 numbers) -> 2 segments
+        segs_l = export_sch_snapshot.expand_wire_line(
+            "wL", "SIG1", [100, 200, 150, 200, 150, 250]
+        )
+        self.assertEqual(len(segs_l), 2)
+
+        # 2. Continuous 4-point Z-shaped polyline (8 numbers) -> 3 segments
+        segs_z = export_sch_snapshot.expand_wire_line(
+            "wZ", "SIG2", [0, 0, 100, 0, 100, 50, 200, 50]
+        )
+        self.assertEqual(len(segs_z), 3)
+
+        # 3. Merged JLCEDA 4-tuple WIRE group (collinear + reversed + diagonal transitions)
+        merged_flat = [
+            645, 1080, 645, 1065,
+            645, 1080, 670, 1080,
+            670, 1100, 670, 1080,
+            695, 1080, 670, 1080,
+            695, 1080, 695, 1065,
+            730, 1080, 695, 1080,
+        ]
+        segs_flat = export_sch_snapshot.expand_wire_line("wVbus", "VBUS", merged_flat)
+        self.assertEqual(len(segs_flat), 6)
+
+        # Same 4-tuples represented as [[x, y], ...] point pairs -> still 6 clean segments
+        merged_pairs = [
+            [merged_flat[i], merged_flat[i + 1]] for i in range(0, len(merged_flat), 2)
+        ]
+        segs_pairs = export_sch_snapshot.expand_wire_line("wVbus", "VBUS", merged_pairs)
+        self.assertEqual(len(segs_pairs), 6)
+
+        # Verify zero [SAME-NET-OVERLAP] in check_sch_graph
+        report = check_sch_graph.check_schematic(
+            {
+                "pins": [
+                    {"id": "U1.1", "net": "VBUS", "x": 645, "y": 1065, "nc": False},
+                    {"id": "C1.1", "net": "VBUS", "x": 695, "y": 1065, "nc": False},
+                    {"id": "R1.1", "net": "VBUS", "x": 730, "y": 1080, "nc": False},
+                ],
+                "wires": segs_flat,
+                "flags": [{"net": "VBUS", "x": 670, "y": 1100, "type": "Power"}],
+                "labels": [],
+            }
+        )
+        self.assertTrue(report["passed"], report["errors"])
+        self.assertEqual(report["errors"], [])
 
     def test_teardrop_plan_smoke(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -60,4 +60,18 @@
   - `add_teardrops.py plan` 对 STM32 夹具：86 个候选，仅生成 `tmp` 计划，未执行 apply。
   - `pcb_multilayer_router.py` 对 `PA0` 网络：生成 4 段走线 / 0 个过孔，仅输出 `tmp` 计划。
   - `pcb_edit_apply.py` 对上述 `PA0` 计划：离线 DRC 与几何检查 before=after=0，退出码 0，仅生成 `tmp` 快照，无工程写入。
-  - `check_sch_graph.py` 对测试工程 `scripts/v4_graph.json`：`passed=true`，0 errors / 3 个正交交叉 warning。
+  - `check_sch_graph.py` 对测试工程 `Test_Project/scripts/v4_graph.json`：`passed=true`，0 errors / 3 个正交交叉 warning。
+
+## 本轮增量验证（2026-12-29，v1.2.0 门禁升级 / 原理图快照与防撞 / 真机回归冒烟）
+
+- 规则表升级为 `1.2.0`：26 条 active（正式激活 `PL-22-SILK-OVERLAP` 丝印压焊盘检查，新增 `GEO-05B-THERMAL-EP-VIA` QFN/PowerPAD 底部大型散热盘导热孔分级复核）与 1 条 planned（`PW-10-SWITCH-NODE-AREA`）。
+- 新增 `scripts/_eda_client.py` 统一底座：集中可执行文件发现、`.eprj2` / `.eprj3` 整目录路径归一化与 `doctor` 冷启动自动预热（40 s 上限），根治冷启动约 `18.6 s` 触发 `open` 内置 `15 s SPAWN_OWNER_TIMEOUT` 的问题；修复 `drc_guard.py` 传 `.eprj3` 索引文件时仅备份 2 KB 索引的缺陷（实测备份完整 `3.43 MB` 工程目录）。
+- 修复 `pcb_offline_drc.py` 硬编码 `30 mil` 剪枝框对 `40 mil+` 宽电源线的短路漏检；升级 `score_pcb_layout.py` 支持 `--stage {auto,placement,routed}` 阶段 4 纯布局评分与真实焊盘簇包围盒碰撞检测 `pad_bbox_collisions`；升级 `check_eprj3.py` 与 `parse_eprj3_board.py` 支持孤儿 `POURED` `[REF_DANGLING]` 审计与 `POUR` 覆铜外框解析。
+- 新增 `scripts/export_sch_snapshot.py` 并升级 `scripts/check_sch_graph.py`：融合 `sch_SourcePin.getGeometry`（~18 ms 获取 `side` 与 `body_bbox`）、多段子折线 `number[][]` 解析、空白导线网络名几何传播、文字/本体压线碰撞检测及 `BOOT0 / I2C / LSE / USBLC6` 硬件网表 ERC-Plus 静态检查。
+- 新增 `tests/run_live_smoke.py` 单会话只读真机 9 关卡全链路回归脚本（含前后工程内容 SHA-256 零篡改硬断言）；离线 `unittest` 扩展至 60 项全过，`tests/run_cases.py` 3 案例与 `cases/at32f407rct7_minsys/verify.py` 全部通过。
+
+## 整体回归验证（2026-12-29，`.eprj2` + `.eprj3` 双格式实机）
+
+- 命令：`python tests/run_live_smoke.py <Test_Project/STM32F103C8T6_MinSys.eprj2> <Test_Project/STM32F103C8T6_MinSys_eprj3>`；结果 `ALL 2 LIVE SMOKE PROJECT(S) PASSED`，两份工程 `sha256_immutable=True`，冷启动零 `SPAWN_OWNER_TIMEOUT`，结束后无残留会话与 `lceda-pro` 进程。
+- 两种格式结果一致：结构审计 0 errors（`.eprj3` 为 4 条孤儿 `POURED` 警告）；原理图 54 器件 / 217 引脚 / 296 导线段 / 64 电源符号 / 110 标签，6 大图论断言 **0 错误**、版面碰撞提示 14、ERC-Plus 0；PCB 53 器件 / 217 焊盘 / 361 走线 / 61 过孔 / 62 网络 / 53 丝印，自动识别 4 层并切 `Multiple Layers Board` 规则；原生 `drcTotal=105`、`ratTotal=84`，审板正确判为 `blocked`；Gerber/BOM/CPL 均导出成功。
+- 本轮修复：`run_live_smoke.py` 调用 `check_eprj2.check_project` 的参数名错误（`scan_epro2` → `scan_backup`）及双格式输出目录同名覆盖；`export_sch_snapshot.py` 把 `getState_Line()` 合并 WIRE 组返回的扁平 4 元组 `[x1,y1,x2,y2, x3,y3,x4,y4,...]` 误按连续折线拆分，造成 71 条假 `[SAME-NET-OVERLAP]`（已在 51/51 多段导线组上验证识别规则，并新增 `test_export_sch_wire_line_normalization`）；`SKILL.md` 对 `hard_gate_status` 覆盖范围的描述与代码不一致。

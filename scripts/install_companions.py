@@ -51,7 +51,7 @@ COMPANIONS = {
 }
 
 
-def default_skills_dir():
+def detected_skills_dirs():
     codex_home = os.environ.get("CODEX_HOME")
     candidates = []
     if codex_home:
@@ -63,10 +63,20 @@ def default_skills_dir():
             Path.home() / ".claude" / "skills",
         ]
     )
+    existing = []
+    seen = set()
     for candidate in candidates:
+        key = str(candidate.expanduser())
+        if key in seen:
+            continue
+        seen.add(key)
         if candidate.exists():
-            return candidate
-    return candidates[0]
+            existing.append(candidate)
+    return existing or [candidates[0]]
+
+
+def default_skills_dir():
+    return detected_skills_dirs()[0]
 
 
 def selected_names(args):
@@ -180,8 +190,13 @@ def main():
     parser.add_argument(
         "--target",
         type=Path,
-        default=default_skills_dir(),
-        help="Skills directory (default: detected Codex/Claude skills directory)",
+        default=None,
+        help="Skills directory (default: first detected Codex/Agents/Claude skills directory)",
+    )
+    parser.add_argument(
+        "--all-targets",
+        action="store_true",
+        help="Install into all detected existing Agent skill directories (e.g. CODEX_HOME + ~/.agents/skills)",
     )
     parser.add_argument(
         "--yes",
@@ -223,43 +238,51 @@ def main():
     if args.format_language == "en":
         COMPANIONS["easyeda-format"]["subdir"] = "skill_en"
 
-    target_root = args.target.expanduser().resolve()
+    if args.target is not None:
+        target_roots = [args.target.expanduser().resolve()]
+    elif args.all_targets:
+        target_roots = [p.expanduser().resolve() for p in detected_skills_dirs()]
+    else:
+        target_roots = [default_skills_dir().expanduser().resolve()]
+
     names = selected_names(args)
-    print(f"target: {target_root}")
-    print("planned companion skills:")
-    for name in names:
-        companion = COMPANIONS[name]
-        target = target_root / companion["folder"]
-        state = "exists" if target.exists() else "new"
-        print(
-            f"  - {name}: {companion['repo']}@{companion['ref'][:12]} -> "
-            f"{target} ({state})"
-        )
+    for target_root in target_roots:
+        print(f"target: {target_root}")
+        print("planned companion skills:")
+        for name in names:
+            companion = COMPANIONS[name]
+            target = target_root / companion["folder"]
+            state = "exists" if target.exists() else "new"
+            print(
+                f"  - {name}: {companion['repo']}@{companion['ref'][:12]} -> "
+                f"{target} ({state})"
+            )
     if not args.yes:
         print("dry-run: no files downloaded or written")
-        print("re-run with --yes to apply")
+        print("re-run with --yes to apply (or add --all-targets to sync every detected agent directory)")
         return 0
 
-    target_root.mkdir(parents=True, exist_ok=True)
     failures = 0
-    for name in names:
-        companion = COMPANIONS[name]
-        try:
-            result = install_one(
-                name,
-                companion,
-                target_root,
-                force=args.force,
-                install_node_deps=args.install_node_deps,
-            )
-            print(f"{result['status']}: {name} -> {result['path']}")
-            if result.get("node_dependencies"):
-                print(f"  node_dependencies: {result['node_dependencies']}")
-            if result.get("node_error"):
-                print(f"  node_error: {result['node_error']}")
-        except (OSError, RuntimeError, urllib.error.URLError, zipfile.BadZipFile) as exc:
-            failures += 1
-            print(f"error: {name}: {exc}", file=sys.stderr)
+    for target_root in target_roots:
+        target_root.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            companion = COMPANIONS[name]
+            try:
+                result = install_one(
+                    name,
+                    companion,
+                    target_root,
+                    force=args.force,
+                    install_node_deps=args.install_node_deps,
+                )
+                print(f"{result['status']}: {name} -> {result['path']}")
+                if result.get("node_dependencies"):
+                    print(f"  node_dependencies: {result['node_dependencies']}")
+                if result.get("node_error"):
+                    print(f"  node_error: {result['node_error']}")
+            except (OSError, RuntimeError, urllib.error.URLError, zipfile.BadZipFile) as exc:
+                failures += 1
+                print(f"error: {name}: {exc}", file=sys.stderr)
     return 1 if failures else 0
 
 

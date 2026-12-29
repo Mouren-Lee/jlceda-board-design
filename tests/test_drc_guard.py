@@ -92,6 +92,29 @@ class TestProjectSnapshotGuard(unittest.TestCase):
             preserved = Path(restored["preserved_path"])
             self.assertTrue((preserved / "pcb" / "extra.epcb2").exists())
 
+    def test_eprj3_index_file_promotes_to_whole_directory_snapshot(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            project_dir = root / "Board_eprj3"
+            (project_dir / "pcb").mkdir(parents=True)
+            index_file = project_dir / "Board_eprj3.eprj3"
+            index_file.write_text('{"format":"folder"}', encoding="utf-8")
+            pcb_file = project_dir / "pcb" / "PCB1.epcb2"
+            pcb_file.write_text("good-pcb-stream", encoding="utf-8")
+
+            manifest = create_project_snapshot(index_file, root / "backup")
+            self.assertEqual(manifest["kind"], "directory")
+            self.assertEqual(Path(manifest["project_path"]), project_dir.resolve())
+            self.assertEqual(Path(manifest["index_path"]), index_file.resolve())
+            self.assertTrue(verify_project_snapshot(manifest)["passed"])
+
+            pcb_file.write_text("corrupted-pcb-stream", encoding="utf-8")
+            restore_project_snapshot(manifest, confirm=True)
+            self.assertEqual(pcb_file.read_text(encoding="utf-8"), "good-pcb-stream")
+
+            with self.assertRaises(ValueError):
+                create_project_snapshot(index_file, project_dir / "backup")
+
     def test_modified_backup_fails_verification(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

@@ -51,6 +51,8 @@ POUR_20H_MIN_MIL = float(get_threshold("pour_20h_pullback_min_mil", 31.4))
 VIA_DRILL_MIN_MIL = float(get_threshold("via_drill_min_mil", 11.8))
 VIA_ANNULAR_DIFF_MIN_MIL = float(get_threshold("via_annular_ring_min_mil", 7.8))
 VIA_SMD_MIN_MIL = float(get_threshold("via_smd_edge_min_mil", 8.0))
+THERMAL_EP_MIN_DIM_MIL = float(get_threshold("thermal_ep_min_dim_mil", 80.0))
+THERMAL_EP_MAX_DRILL_MIL = float(get_threshold("thermal_ep_max_drill_mil", 13.5))
 PLANNING_CLEARANCE_MIL = float(get_threshold("planning_clearance_mil", 6.5))
 FINAL_CLEARANCE_MIL = float(get_threshold("final_clearance_mil", 6.0))
 
@@ -613,6 +615,31 @@ def split_same_net_intersections(tracks):
     return expanded
 
 
+def is_thermal_ep_via(
+    via,
+    pad,
+    min_dim=THERMAL_EP_MIN_DIM_MIL,
+    max_drill=THERMAL_EP_MAX_DRILL_MIL,
+):
+    """Return True if ``via`` is a same-net thermal via fully inside a large QFN/PowerPAD exposed pad."""
+    if pad["is_th"] or pad["shape"] != "RECT":
+        return False
+    if not via["net"] or via["net"] != pad["net"]:
+        return False
+    if min(pad["w"], pad["h"]) < min_dim - 1e-3:
+        return False
+    if via["drill"] is not None and max_drill > 0.0 and via["drill"] > max_drill + 1e-3:
+        return False
+    dx = via["x"] - pad["x"]
+    dy = via["y"] - pad["y"]
+    lx = dx * pad["cos_neg"] - dy * pad["sin_neg"]
+    ly = dx * pad["sin_neg"] + dy * pad["cos_neg"]
+    return (
+        abs(lx) + via["r"] <= pad["w"] * 0.5 + 0.5
+        and abs(ly) + via["r"] <= pad["h"] * 0.5 + 0.5
+    )
+
+
 def check_pcb_geometry(
     data,
     via_smd_min=VIA_SMD_MIN_MIL,
@@ -620,6 +647,8 @@ def check_pcb_geometry(
     pour_20h_min=POUR_20H_MIN_MIL,
     via_drill_min=VIA_DRILL_MIN_MIL,
     via_annular_min=VIA_ANNULAR_DIFF_MIN_MIL,
+    thermal_ep_min_dim=THERMAL_EP_MIN_DIM_MIL,
+    thermal_ep_max_drill=THERMAL_EP_MAX_DRILL_MIL,
 ):
     schema_errors = validate_schema(data)
     if schema_errors:
@@ -634,6 +663,7 @@ def check_pcb_geometry(
                 "acute_angles_lt_85": 0,
                 "other_angles_lt_135": 0,
                 "via_smd_violations": 0,
+                "thermal_ep_vias": 0,
                 "min_via_smd_mil": None,
                 "via_drill_violations": 0,
                 "min_via_drill_mil": None,
@@ -643,6 +673,7 @@ def check_pcb_geometry(
                 "total_errors": len(schema_errors),
             },
             "errors": schema_errors,
+            "thermal_ep_notes": [],
         }
 
     tracks = []
@@ -732,6 +763,7 @@ def check_pcb_geometry(
     min_via_smd_observed = float("inf")
     via_drill_errors = []
     via_annular_errors = []
+    thermal_ep_notes = []
     min_via_drill_observed = float("inf")
     require_drill = (via_drill_min > 0.0) and bool(data.get("schema") or data.get("source"))
     for vi, v in enumerate(vias):
@@ -760,6 +792,14 @@ def check_pcb_geometry(
             if abs(v["y"] - p["y"]) > p["aabb_hh"] + v["r"] + via_smd_min + 2.0:
                 continue
             edge_dist = dist_point_to_pad(v["x"], v["y"], p) - v["r"]
+            if edge_dist < via_smd_min - 1e-3 and is_thermal_ep_via(
+                v, p, min_dim=thermal_ep_min_dim, max_drill=thermal_ep_max_drill
+            ):
+                thermal_ep_notes.append(
+                    f"[THERMAL-EP-VIA] via#{vi}({v['net']})@({v['x']},{v['y']}) "
+                    f"inside exposed pad {p['id']}({p['w']:.0f}x{p['h']:.0f} mil)"
+                )
+                continue
             if edge_dist < min_via_smd_observed:
                 min_via_smd_observed = edge_dist
             if edge_dist < via_smd_min - 1e-3:
@@ -916,6 +956,7 @@ def check_pcb_geometry(
             "acute_angles_lt_85": len(acute_angle_errors),
             "other_angles_lt_135": len(other_angle_errors),
             "via_smd_violations": len(via_smd_errors),
+            "thermal_ep_vias": len(thermal_ep_notes),
             "min_via_smd_mil": None if min_via_smd_observed == float("inf") else round(min_via_smd_observed, 2),
             "via_drill_violations": len(via_drill_errors),
             "min_via_drill_mil": None if min_via_drill_observed == float("inf") else round(min_via_drill_observed, 2),
@@ -925,6 +966,7 @@ def check_pcb_geometry(
             "total_errors": len(all_errors),
         },
         "errors": all_errors,
+        "thermal_ep_notes": thermal_ep_notes,
     }
 
 

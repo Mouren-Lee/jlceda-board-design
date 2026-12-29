@@ -104,15 +104,31 @@ def create_project_snapshot(
     project_path: Path,
     backup_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Create a file or whole-directory snapshot before a DRC repair wave."""
-    project = Path(project_path).expanduser().resolve()
-    if not project.exists():
-        raise FileNotFoundError(f"project path does not exist: {project}")
+    """Create a file or whole-directory snapshot before a DRC repair wave.
+
+    Note: If ``project_path`` points to a folder-project ``.eprj3`` index file,
+    this function automatically promotes the snapshot target to the enclosing
+    project folder so ``sch/``, ``pcb/``, and ``panel/`` sources are never left
+    unbacked.
+    """
+    raw_project = Path(project_path).expanduser()
+    if not raw_project.exists():
+        raise FileNotFoundError(f"project path does not exist: {raw_project}")
+    project = raw_project.resolve()
+    index_path: Optional[Path] = None
+    if project.is_file() and project.suffix.lower() == ".eprj3":
+        index_path = project
+        project = project.parent
+
     backup_root = (
         Path(backup_dir).expanduser().resolve()
         if backup_dir is not None
         else project.parent / "backup"
     )
+    if project.is_dir() and (backup_root == project or project in backup_root.parents):
+        raise ValueError(
+            f"backup_dir must be outside the .eprj3 project directory: {backup_root}"
+        )
     backup_root.mkdir(parents=True, exist_ok=True)
     timestamp = _stamp()
     if project.is_file():
@@ -137,7 +153,7 @@ def create_project_snapshot(
         )
     else:
         raise ValueError(f"unsupported project path: {project}")
-    return {
+    manifest: Dict[str, Any] = {
         "schema": SCHEMA_ID,
         "created_at": _utc_now(),
         "project_path": str(project),
@@ -146,6 +162,9 @@ def create_project_snapshot(
         "sha256": digest,
         "size_bytes": size_bytes,
     }
+    if index_path is not None:
+        manifest["index_path"] = str(index_path)
+    return manifest
 
 
 def _load_manifest(manifest: Any) -> Dict[str, Any]:

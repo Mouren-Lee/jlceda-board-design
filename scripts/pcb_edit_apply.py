@@ -31,6 +31,7 @@ geometry (stale segments with new ids).
 """
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -99,16 +100,17 @@ def normalize_inputs(edits, cli_replace_nets):
 
 
 def dedupe_vias(add_vias, existing_vias, tol=0.6):
-    seen = set()
-    for v in existing_vias:
-        seen.add((v["net"], round(v["x"] * 2), round(v["y"] * 2)))
+    placed = [
+        (str(v.get("net", "")), float(v["x"]), float(v["y"]))
+        for v in existing_vias
+    ]
     out = []
     for e in add_vias:
-        k = (e["net"], round(e["x"] * 2), round(e["y"] * 2))
-        if k in seen:
+        enet, ex, ey = str(e.get("net", "")), float(e["x"]), float(e["y"])
+        if any(pnet == enet and math.hypot(px - ex, py - ey) <= tol for pnet, px, py in placed):
             print("WARN: skip duplicate via:", e)
             continue
-        seen.add(k)
+        placed.append((enet, ex, ey))
         out.append(e)
     return out
 

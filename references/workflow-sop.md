@@ -5,12 +5,13 @@
 ## 0. 环境与会话确认
 
 ```powershell
-lceda-pro.exe mode query          # 全局模式参考；V4.1.140 的 mode 为会话级
-lceda-pro.exe session list        # 查询已有会话；重启后 sessionId 会变，可能滞后
-lceda-pro.exe open --path <绝对路径.eprj2|.eprj3> --mode half_offline   # 建立 CLI 会话；V4.1.140 默认 headless
-lceda-pro.exe mode query --session <sessionId>   # 必须返回 HALF_OFFLINE
-python scripts/check_eprj2.py <绝对路径.eprj2>  # 只读审计 SQLite、分支、文档结构与最新 .epro2 备份
-python scripts/check_eprj3.py <绝对路径.eprj3>  # 只读审计索引、引用、源文件记录流
+# PowerShell 注意：lceda-pro.exe 为 GUI 子系统程序，直接裸调不输出 stdout，交互执行必须管道接 | Out-String！
+lceda-pro.exe doctor | Out-String                              # 检查本地桥接服务是否已连接
+lceda-pro.exe session list | Out-String                        # 查询已有会话；重启后 sessionId 会变
+lceda-pro.exe open --path <绝对路径.eprj2|.eprj3> --mode half_offline | Out-String
+lceda-pro.exe mode query --session <sessionId> | Out-String    # 必须返回 HALF_OFFLINE
+python scripts/check_eprj2.py <绝对路径.eprj2>                 # 只读审计 SQLite、分支、文档结构与最新 .epro2 备份
+python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读审计索引、引用、源文件记录流与孤儿 POURED
 ```
 
 - `open --path` 返回的 `value.sessionId` 是首选会话 ID，返回的 `mode` 是该会话实际生效模式；`session list` 可能为空或滞后，不要仅凭它判断会话不可用。
@@ -21,7 +22,8 @@ python scripts/check_eprj3.py <绝对路径.eprj3>  # 只读审计索引、引�
 - **备份后直接修改原工程**，不要默认创建 `_work` 工作副本；只有用户明确要求保留原工程不动时才使用副本。备份只是回退手段，不是改副本的理由。
 - 安装路径不在 PATH 时用绝对路径，例如 `D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe`（可用环境变量 `LCEDA_PRO` 覆盖，见 `scripts/invoke_save.py`）。
 - `.eprj2` 是 SQLite 工程库，`check_eprj2.py` 只校验完整性和文档结构；设计数据位于 `history_data` 的不透明载荷中，完整 PCB 几何检查请用 `.epro2` 备份或受支持的导出文件。
-- `.eprj3` 是文件夹工程：`.eprj3` JSON 索引 + `sch/`、`pcb/`、`panel/` 下的 `.esch2/.epcb2/.epan2` 记录流；`check_eprj3.py` 只读审计索引与源文件。源文件可用 `lceda-pro format validate --file <源文件>` 复核；本 Skill 的工程修改仍统一走 EDA API + `save()`，避免与编辑器双向同步竞态。
+- `.eprj3` 是文件夹工程：`.eprj3` JSON 索引 + `sch/`、`pcb/`、`panel/` 下的 `.esch2/.epcb2/.epan2` 记录流；`check_eprj3.py` 只读审计索引、源文件与孤儿 `POURED`。存量源文件可用 `lceda-pro format validate --lenient --file <源文件> | Out-String`（检查内层 `value.ok`，新生成文件用严格模式）复核；本 Skill 的工程修改仍统一走 EDA API + `save()`，避免与编辑器双向同步竞态。
+- 本仓库所有连接 EDA 的 Python 脚本（`export_pcb_snapshot.py`、`export_sch_snapshot.py`、`export_manufacture.py`）均已通过 `scripts/_eda_client.py` 内置 `doctor` 冷启动自动预热（40s 上限），避免冷启动耗时 >15s 触发 `SPAWN_OWNER_TIMEOUT`。
 - **从零新建空白工程与板子**（仅在新建项目时执行；V4.1.140 默认 `eprj3`，旧项目兼容可显式传 `eprj2`）：
   ```js
   const projectUuid = await eda.dmt_Project.createProject("ProjName", "Proj-Friendly", undefined, undefined, "desc", undefined, "eprj3");
@@ -93,6 +95,12 @@ const overlaps = await eda.sch_Drc.checkComponentOverlaps(); // 期望 []
 - 预期网表（器件/网络/连接引脚/NC 列表）写成基线 JSON 保存，与导出结果逐网络逐引脚比对，要求 **0 差异**。
 - `sch_Netlist.getNetlist()` 已废弃返回空串；`Protel2` 文本网表缓存滞后，不可作准。
 - 大批改完立即在同一 invoke 查 DRC 可能读到旧编译缓存（全图假 `CHECKFLOATPIN`），隔一次 invoke 再查。
+- **原理图快照导出与图论/防撞/硬件 ERC-Plus 一键复检**：
+  ```powershell
+  python scripts/export_sch_snapshot.py <工程.eprj2|.eprj3> --output tmp/sch_snapshot.json
+  python scripts/check_sch_graph.py tmp/sch_snapshot.json --strict-layout
+  ```
+  自动利用 V4.1.140 `sch_SourcePin.getGeometry` 提取引脚 `side` 出线方向与旋转镜像后 `body_bbox`，离线核验 6 大图论断言、文字压导线、导线穿器件本体、同连通岛重复标签及 `BOOT0/I2C/LSE/USBLC6` 硬件选型静态规则。
 - **原理图整页截图多模态视觉终检（进入 PCB 前的硬门槛）**：导出 `2000~2200 px` 宽原理图 PNG 并由 Agent 亲自目检（详见 `schematic-rules.md` §5），确认彩色虚线分区框与编号标题完整、底部有设计备注框、同区已实线直连、电源/地全部使用标准图形符号、无任何阻容参数文字压导线或图元出框。
 
 ## 4. 空白 PCB 初始化（2/4 层自适应）与从原理图同步到 PCB

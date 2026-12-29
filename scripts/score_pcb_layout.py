@@ -247,7 +247,122 @@ def analyze_modular_cohesion(components, pads):
     }
 
 
-def score_layout(snapshot, thresholds=None):
+def _analyze_pad_clusters_and_decoupling(components, pads):
+    """Compute real pad-cluster AABB collisions and pin-level decoupling cap distances."""
+    comp_by_id = {}
+    pad_to_des = {}
+    comp_layer = {}
+    for c in components:
+        des = str(c.get("designator", "")).strip()
+        cid = str(c.get("id", "")).strip()
+        if not des:
+            continue
+        comp_layer[des] = int(c.get("layer", 1) or 1)
+        if cid:
+            comp_by_id[cid] = des
+        for pid in c.get("pad_ids", []) or []:
+            pad_to_des[str(pid)] = des
+
+    if not pad_to_des and comp_by_id:
+        for p in pads:
+            pid = str(p.get("id", ""))
+            for cid, des in comp_by_id.items():
+                if pid.startswith(cid):
+                    pad_to_des[pid] = des
+                    break
+
+    boxes_by_layer = {1: {}, 2: {}}
+    pads_by_des = defaultdict(list)
+    ic_power_pads = []
+    for raw_pad in pads:
+        if not isinstance(raw_pad, dict) or "x" not in raw_pad or "y" not in raw_pad:
+            continue
+        pid = str(raw_pad.get("id", ""))
+        des = str(raw_pad.get("d") or pad_to_des.get(pid, "")).strip()
+        if not des:
+            continue
+        npad = (
+            check_pcb_geom.normalize_pad(raw_pad)
+            if check_pcb_geom is not None
+            else {
+                "x": to_float(raw_pad["x"]),
+                "y": to_float(raw_pad["y"]),
+                "aabb_hw": 12.0,
+                "aabb_hh": 12.0,
+                "layer": int(raw_pad.get("layer", 1) or 1),
+                "is_th": int(raw_pad.get("layer", 1) or 1) == 12,
+                "net": str(raw_pad.get("net", "")),
+            }
+        )
+        pads_by_des[des].append(npad)
+        net = str(npad.get("net", "")).strip()
+        if re.match(r"(?i)^(u|ic)\d+$", des) and POWER_NET_RE.match(net) and not re.match(r"(?i)^a?gnd$", net):
+            ic_power_pads.append((des, net, npad["x"], npad["y"], comp_layer.get(des, 1)))
+        target_layers = (1, 2) if npad["is_th"] else (npad["layer"],)
+        for lyr in target_layers:
+            if lyr not in boxes_by_layer:
+                continue
+            bx = (
+                npad["x"] - npad["aabb_hw"],
+                npad["y"] - npad["aabb_hh"],
+                npad["x"] + npad["aabb_hw"],
+                npad["y"] + npad["aabb_hh"],
+            )
+            prev = boxes_by_layer[lyr].get(des)
+            boxes_by_layer[lyr][des] = (
+                bx
+                if prev is None
+                else (min(prev[0], bx[0]), min(prev[1], bx[1]), max(prev[2], bx[2]), max(prev[3], bx[3]))
+            )
+
+    collisions = []
+    seen_pairs = set()
+    for lyr, layer_boxes in boxes_by_layer.items():
+        items = sorted(layer_boxes.items())
+        for i in range(len(items)):
+            d1, b1 = items[i]
+            for j in range(i + 1, len(items)):
+                d2, b2 = items[j]
+                pair = (d1, d2) if d1 < d2 else (d2, d1)
+                if pair in seen_pairs:
+                    continue
+                # Overlapping pad union bounding boxes (within -0.5 mil)
+                if b1[2] > b2[0] + 0.5 and b2[2] > b1[0] + 0.5 and b1[3] > b2[1] + 0.5 and b2[3] > b1[1] + 0.5:
+                    seen_pairs.add(pair)
+                    collisions.append(f"{pair[0]}<->{pair[1]}@L{lyr}")
+
+    far_decoupling = []
+    if ic_power_pads:
+        for des, cpads in pads_by_layer_caps(pads_by_des):
+            nets = {str(p.get("net", "")).strip() for p in cpads if str(p.get("net", "")).strip()}
+            has_gnd = any(re.match(r"(?i)^(a|d|p)?gnd$", n) for n in nets)
+            pwr_nets = [n for n in nets if POWER_NET_RE.match(n) and not re.match(r"(?i)^(a|d|p)?gnd$", n)]
+            if not (has_gnd and len(pwr_nets) == 1 and len(cpads) == 2):
+                continue
+            pnet = pwr_nets[0]
+            matching_ic_pads = [item for item in ic_power_pads if item[1] == pnet]
+            if not matching_ic_pads:
+                continue
+            cx = (cpads[0]["x"] + cpads[1]["x"]) * 0.5
+            cy = (cpads[0]["y"] + cpads[1]["y"]) * 0.5
+            clayer = comp_layer.get(des, 1)
+            best_pin_d = min(
+                math.hypot(cx - ix, cy - iy) + (0.0 if clayer == ilayer else 63.0)
+                for _, _, ix, iy, ilayer in matching_ic_pads
+            )
+            if best_pin_d > 350.0:
+                far_decoupling.append(des)
+
+    return collisions, sorted(far_decoupling)
+
+
+def pads_by_layer_caps(pads_by_des):
+    for des, cpads in pads_by_des.items():
+        if re.match(r"(?i)^c\d+$", des):
+            yield des, cpads
+
+
+def score_layout(snapshot, thresholds=None, stage="auto"):
     thresholds = thresholds or {}
     components = snapshot.get("components", [])
     pads = snapshot.get("pads", [])
@@ -257,6 +372,10 @@ def score_layout(snapshot, thresholds=None):
     outline = snapshot.get("outline", [])
     if not all(isinstance(value, list) for value in (components, pads, tracks, vias, nets, outline)):
         raise ValueError("snapshot fields must be lists")
+
+    effective_stage = stage
+    if effective_stage == "auto":
+        effective_stage = "placement" if (components and not tracks and not vias) else "routed"
 
     points_by_layer = defaultdict(list)
     for c in components:
@@ -272,6 +391,7 @@ def score_layout(snapshot, thresholds=None):
     crowded = sum(1 for distance in distances if distance < 24.0)
     bbox = board_bbox(snapshot)
     modular = analyze_modular_cohesion(components, pads)
+    pad_collisions, far_decoupling = _analyze_pad_clusters_and_decoupling(components, pads)
 
     lengths = net_lengths(snapshot)
     named_nets = sorted(lengths)
@@ -282,24 +402,34 @@ def score_layout(snapshot, thresholds=None):
         for via in vias
         if POWER_NET_RE.search(str(via.get("net", "")))
     )
+    signal_vias = max(0, len(vias) - power_ground_vias)
 
     component_count = len(components)
     completion_score = len(routed_nets) / len(named_nets) if named_nets else 0.0
     alignment_score = aligned / component_count if component_count else 0.0
+    effective_crowded = max(crowded, len(pad_collisions) * 2) if effective_stage == "placement" else crowded
     spacing_score = (
-        1.0 - crowded / component_count if component_count else 0.0
+        max(0.0, 1.0 - effective_crowded / component_count) if component_count else 0.0
     )
     cohesion_score = modular["cohesion_score"]
     via_score = min(1.0, len(vias) / max(1.0, component_count * 0.5))
     outline_score = 1.0 if outline else 0.0
-    base_score = 100.0 * (
-        0.35 * completion_score
-        + 0.15 * alignment_score
-        + 0.15 * spacing_score
-        + 0.15 * cohesion_score
-        + 0.10 * via_score
-        + 0.10 * outline_score
-    )
+    if effective_stage == "placement":
+        base_score = 100.0 * (
+            0.25 * alignment_score
+            + 0.30 * spacing_score
+            + 0.30 * cohesion_score
+            + 0.15 * outline_score
+        )
+    else:
+        base_score = 100.0 * (
+            0.35 * completion_score
+            + 0.15 * alignment_score
+            + 0.15 * spacing_score
+            + 0.15 * cohesion_score
+            + 0.10 * via_score
+            + 0.10 * outline_score
+        )
     geometry_kwargs = {}
     if check_pcb_geometry is not None and check_pcb_geom is not None:
         geometry_kwargs = {
@@ -339,16 +469,19 @@ def score_layout(snapshot, thresholds=None):
         findings.append("NO_COMPONENTS")
     if not pads:
         findings.append("NO_PADS")
-    if not tracks:
-        findings.append("NO_TRACKS")
-    if not vias:
-        findings.append("NO_VIAS")
+    if effective_stage != "placement":
+        if not tracks:
+            findings.append("NO_TRACKS")
+        if not vias:
+            findings.append("NO_VIAS")
     if not outline:
         findings.append("NO_OUTLINE")
-    if unrouted_nets:
+    if effective_stage != "placement" and unrouted_nets:
         findings.append(f"UNROUTED_NETS={len(unrouted_nets)}")
     if crowded:
         findings.append(f"CROWDED_COMPONENTS={crowded}")
+    if pad_collisions:
+        findings.append(f"PAD_BBOX_COLLISIONS={len(pad_collisions)}({','.join(pad_collisions[:6])})")
     if component_count and alignment_score < 0.5:
         findings.append("LOW_COMPONENT_ALIGNMENT")
     if modular["crystal_layer_mismatches"]:
@@ -368,6 +501,7 @@ def score_layout(snapshot, thresholds=None):
     return {
         "kind": "heuristic-layout-score",
         "version": 2,
+        "stage": effective_stage,
         "score": round(score, 2),
         "base_score": round(base_score, 2),
         "geometry_factor": round(geometry_factor, 4),
@@ -393,6 +527,9 @@ def score_layout(snapshot, thresholds=None):
             "tracks": len(tracks),
             "vias": len(vias),
             "power_ground_vias": power_ground_vias,
+            "signal_vias": signal_vias,
+            "pad_bbox_collisions": pad_collisions,
+            "far_decoupling_caps": far_decoupling,
             "layers": len(snapshot.get("layers", [])),
             "named_nets": len(named_nets),
             "routed_nets": len(routed_nets),
@@ -417,6 +554,12 @@ def main():
     parser.add_argument("snapshot", help="Path to pcb_snapshot.json")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     parser.add_argument(
+        "--stage",
+        choices=("auto", "placement", "routed"),
+        default="auto",
+        help="Scoring mode: placement (Stage 4 unrouted) or routed (default: auto)",
+    )
+    parser.add_argument(
         "--fail-under",
         type=float,
         help="Return non-zero when the score is below this value",
@@ -428,7 +571,7 @@ def main():
             snapshot = json.load(handle)
         if not isinstance(snapshot, dict):
             raise ValueError("snapshot root must be a JSON object")
-        result = score_layout(snapshot)
+        result = score_layout(snapshot, stage=args.stage)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

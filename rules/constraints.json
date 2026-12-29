@@ -1,6 +1,6 @@
 {
   "schema": "jlceda-constraints-v1",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "updated": "2026-12-28",
   "description": "JLCEDA Pro 中低速嵌入式画板的审板可评估规则与阈值登记表；设计指南和不可由审板数据判定的规则见 references/。阈值以 mil 单位为准，规则结果必须附带可复核证据。",
   "units": {
@@ -15,6 +15,9 @@
     "vertex_center_exempt_mil": 1.5,
     "t_junction_tolerance_mil": 0.15,
     "via_smd_edge_min_mil": 8.0,
+    "thermal_ep_min_dim_mil": 80.0,
+    "thermal_ep_max_drill_mil": 13.5,
+    "silk_pad_clearance_min_mil": 2.0,
     "planning_clearance_mil": 6.5,
     "final_clearance_mil": 6.0,
     "offline_drc_clearance_mil": 6.0,
@@ -124,6 +127,21 @@
       "unit": "count",
       "source": "references/pcb-rules.md#2-布线纯-135-无直角无酸角",
       "evidence_fields": ["gates.geometry.errors"],
+      "status": "active"
+    },
+    {
+      "id": "GEO-05B-THERMAL-EP-VIA",
+      "title": "QFN/PowerPAD 底部散热盘导热孔工艺复核",
+      "description": "完全内含于大型底部散热焊盘（短边 ≥ 80 mil）内的同网导热小孔豁免 P0 偷锡阻断，但须人工确认背面阻焊覆盖/塞孔与九宫格钢网分块。",
+      "scope": "pcb",
+      "enforcement": "advisory",
+      "severity": "P2",
+      "metric": "gates.geometry.summary.thermal_ep_vias",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/hardware-rules.md#8-高频去耦与-esd-布局要求原理图阶段就要规划",
+      "evidence_fields": ["gates.geometry.thermal_ep_notes"],
       "status": "active"
     },
     {
@@ -436,14 +454,21 @@
     },
     {
       "id": "PL-22-SILK-OVERLAP",
-      "title": "丝印重叠与压焊盘检查（PL-22，待实现）",
-      "description": "双面丝印不得与焊盘、过孔或器件本体重叠；当前 snapshot 不含丝印几何，待扩展快照后登记阈值。",
+      "title": "丝印重叠与压焊盘候选（PL-22）",
+      "description": "顶/底层可见丝印（文字与位号属性）包围盒不得压上同面裸露焊盘铜面（退让 ≥ 2.0 mil）；仅当快照包含 silkscreen 字段时评估，仍须配合分层渲染图终检。",
       "scope": "pcb",
       "enforcement": "advisory",
-      "severity": "P2",
-      "source": "references/pcb-rules.md",
-      "evidence_fields": ["planned.silkscreen"],
-      "status": "planned"
+      "severity": "P1",
+      "metric": "advisory.metrics.silk_pad_overlap_count",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/pcb-rules.md#8-双面功能丝印与视觉终检",
+      "evidence_fields": ["advisory.evidence.silk_pad_overlaps"],
+      "when": [
+        {"path": "coverage.silkscreen_included", "equals": true}
+      ],
+      "status": "active"
     }
   ]
 }

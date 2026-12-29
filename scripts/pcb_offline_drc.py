@@ -16,9 +16,8 @@ Notes:
     are reported as VV_DUP), track-track on different layers, and pads not on
     the track layer (through-hole pads layer == 12 touch all copper layers).
   - Fast pre-check before running the EDA's own DRC; does not model holes,
-    slots, solder mask, or board-edge rules. Rectangular pad rotation is
-    approximated by 0/90 degrees; use check_pcb_geom.py for exact rotated
-    pads and the 5 routing invariants.
+    slots, solder mask, or board-edge rules. Standard pads reuse exact rotated
+    pad distance from check_pcb_geom.py; POLYGON pads use AABB bounds.
 """
 import argparse
 import json
@@ -96,46 +95,62 @@ def check(snapshot, clr=DEFAULT_CLEARANCE_MIL):
     vias = snapshot.get("vias", [])
     pads = snapshot.get("pads", [])
     norm_pads = [None if is_polygon_pad(p) else check_pcb_geom.normalize_pad(p) for p in pads]
+    poly_extents = []
+    for p, npad in zip(pads, norm_pads):
+        if npad is not None:
+            poly_extents.append((npad["aabb_hw"], npad["aabb_hh"]))
+        else:
+            xmin, ymin, xmax, ymax = polygon_pad_bbox(p)
+            px, py = float(p.get("x", 0.0)), float(p.get("y", 0.0))
+            poly_extents.append((max( abs(xmin - px), abs(xmax - px) ), max( abs(ymin - py), abs(ymax - py) )))
     viol = []
     for i in range(len(tracks)):
         a = tracks[i]
+        aw = float(a.get("width", 8.0))
+        axmin, axmax = min(a["x1"], a["x2"]), max(a["x1"], a["x2"])
+        aymin, aymax = min(a["y1"], a["y2"]), max(a["y1"], a["y2"])
         for j in range(i + 1, len(tracks)):
             b = tracks[j]
             if a["net"] == b["net"] or a["layer"] != b["layer"]:
                 continue
-            if (max(a["x1"], a["x2"]) + 30 < min(b["x1"], b["x2"]) or min(a["x1"], a["x2"]) - 30 > max(b["x1"], b["x2"]) or
-                max(a["y1"], a["y2"]) + 30 < min(b["y1"], b["y2"]) or min(a["y1"], a["y2"]) - 30 > max(b["y1"], b["y2"])):
+            bw = float(b.get("width", 8.0))
+            tt_margin = (aw + bw) * 0.5 + clr + 1.0
+            if (axmax + tt_margin < min(b["x1"], b["x2"]) or axmin - tt_margin > max(b["x1"], b["x2"]) or
+                aymax + tt_margin < min(b["y1"], b["y2"]) or aymin - tt_margin > max(b["y1"], b["y2"])):
                 continue
-            g = seg_seg(a["x1"], a["y1"], a["x2"], a["y2"], b["x1"], b["y1"], b["x2"], b["y2"]) - a["width"] / 2 - b["width"] / 2
+            g = seg_seg(a["x1"], a["y1"], a["x2"], a["y2"], b["x1"], b["y1"], b["x2"], b["y2"]) - aw / 2 - bw / 2
             if g < clr - 1e-6:
                 viol.append(dict(type="TT", gap=round(g, 2), net1=a["net"], net2=b["net"], layer=a["layer"],
                                  id1=a["id"], id2=b["id"], pos=[(a["x1"] + a["x2"]) / 2, (a["y1"] + a["y2"]) / 2]))
     for a in tracks:
+        aw = float(a.get("width", 8.0))
+        axmin, axmax = min(a["x1"], a["x2"]), max(a["x1"], a["x2"])
+        aymin, aymax = min(a["y1"], a["y2"]), max(a["y1"], a["y2"])
         for v in vias:
             if a["net"] == v["net"]:
                 continue
-            if (max(a["x1"], a["x2"]) + 30 < v["x"] or min(a["x1"], a["x2"]) - 30 > v["x"] or
-                max(a["y1"], a["y2"]) + 30 < v["y"] or min(a["y1"], a["y2"]) - 30 > v["y"]):
+            vd = float(v.get("outer_dia", 24.0))
+            tv_margin = (aw + vd) * 0.5 + clr + 1.0
+            if (axmax + tv_margin < v["x"] or axmin - tv_margin > v["x"] or
+                aymax + tv_margin < v["y"] or aymin - tv_margin > v["y"]):
                 continue
-            g = pt_seg(v["x"], v["y"], a["x1"], a["y1"], a["x2"], a["y2"]) - a["width"] / 2 - v["outer_dia"] / 2
+            g = pt_seg(v["x"], v["y"], a["x1"], a["y1"], a["x2"], a["y2"]) - aw / 2 - vd / 2
             if g < clr - 1e-6:
                 viol.append(dict(type="TV", gap=round(g, 2), net1=a["net"], net2=v["net"], layer=a["layer"],
                                  id1=a["id"], id2=v["id"], pos=[v["x"], v["y"]]))
     for a in tracks:
         axmin, axmax = min(a["x1"], a["x2"]), max(a["x1"], a["x2"])
         aymin, aymax = min(a["y1"], a["y2"]), max(a["y1"], a["y2"])
-        margin = a["width"] * 0.5 + clr + 4.0
-        for p, npad in zip(pads, norm_pads):
+        margin = float(a.get("width", 8.0)) * 0.5 + clr + 4.0
+        for p, npad, (hw, hh) in zip(pads, norm_pads, poly_extents):
             if a["net"] == p["net"]:
                 continue
             if not (p["layer"] == 12 or p["layer"] == a["layer"]):
                 continue
-            hw = npad["aabb_hw"] if npad is not None else 60.0
-            hh = npad["aabb_hh"] if npad is not None else 60.0
             if (axmax + margin < p["x"] - hw or axmin - margin > p["x"] + hw or
                 aymax + margin < p["y"] - hh or aymin - margin > p["y"] + hh):
                 continue
-            g = pad_dist_seg(p, npad, a["x1"], a["y1"], a["x2"], a["y2"]) - a["width"] / 2
+            g = pad_dist_seg(p, npad, a["x1"], a["y1"], a["x2"], a["y2"]) - float(a.get("width", 8.0)) / 2
             if g < clr - 1e-6:
                 viol.append(dict(type="TP", gap=round(g, 2), net1=a["net"], net2=p["net"], layer=a["layer"],
                                  id1=a["id"], id2=p["id"], pos=[p["x"], p["y"]]))

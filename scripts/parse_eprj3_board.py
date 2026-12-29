@@ -40,6 +40,7 @@ SUPPORTED_RECORDS = (
     "LINE",
     "VIA",
     "POLY",
+    "POUR",
 )
 
 
@@ -461,6 +462,45 @@ def _normalise_outline(
     return outline
 
 
+def _normalise_pours(
+    board_records: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+) -> Tuple[List[Dict[str, Any]], int]:
+    fill_counts: Dict[str, int] = defaultdict(int)
+    poured_parent_ids: List[str] = []
+    for prefix, payload in board_records:
+        if prefix.get("type") != "POURED":
+            continue
+        ids = _record_id_array(prefix)
+        parent_id = str(ids[1]) if len(ids) >= 2 and ids[1] else ""
+        if parent_id:
+            poured_parent_ids.append(parent_id)
+            fills = payload.get("pourFill")
+            fill_counts[parent_id] += len(fills) if isinstance(fills, list) else 1
+
+    pours: List[Dict[str, Any]] = []
+    pour_ids = set()
+    for prefix, payload in board_records:
+        if prefix.get("type") != "POUR":
+            continue
+        pour_id = str(prefix.get("id") or "")
+        if pour_id:
+            pour_ids.add(pour_id)
+        poly = payload.get("path") or payload.get("polygon") or payload.get("complexPolygon")
+        pours.append(
+            {
+                "id": pour_id,
+                "name": str(payload.get("pourName") or payload.get("name") or ""),
+                "net": str(payload.get("netName") or payload.get("net") or ""),
+                "layer": int(_number(payload.get("layerId", payload.get("layer")), 0)),
+                "polygon": poly,
+                "line_width": payload.get("width", payload.get("lineWidth")),
+                "fill_count": fill_counts.get(pour_id, 0),
+            }
+        )
+    dangling = sum(1 for pid in poured_parent_ids if pid not in pour_ids)
+    return pours, dangling
+
+
 def _fill_net_lengths(nets: List[Dict[str, Any]], tracks: Sequence[Dict[str, Any]]) -> None:
     lengths: Dict[str, float] = defaultdict(float)
     for track in tracks:
@@ -541,6 +581,7 @@ def parse_eprj3_project(
     tracks = _normalise_tracks(board_records)
     vias = _normalise_vias(board_records)
     outline = _normalise_outline(board_records)
+    pours, dangling_poured = _normalise_pours(board_records)
     _fill_net_lengths(nets, tracks)
     poured_groups = sum(
         1 for prefix, _payload in board_records if prefix.get("type") == "POURED"
@@ -553,7 +594,7 @@ def parse_eprj3_project(
         "nets": len(nets),
         "layers": len(layers),
         "outline": len(outline),
-        "pours": 0,
+        "pours": len(pours),
     }
     return {
         "schema": SCHEMA,
@@ -581,9 +622,9 @@ def parse_eprj3_project(
                 "solder_mask",
                 "paste",
                 "footprint graphics",
-                "pour outlines (only POURED fill groups counted)",
             ],
             "poured_fill_groups": poured_groups,
+            "dangling_poured_groups": dangling_poured,
             "note": (
                 "离线记录流解析结果仅用于只读诊断和 advisory 审板，"
                 "不得替代 EDA API 快照、原生 DRC 或正式投板放行。"
@@ -596,7 +637,7 @@ def parse_eprj3_project(
         "layers": layers,
         "nets": nets,
         "outline": outline,
-        "pours": [],
+        "pours": pours,
         "counts": counts,
         "parsed_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
     }

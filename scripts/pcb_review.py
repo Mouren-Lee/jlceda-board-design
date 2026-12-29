@@ -44,6 +44,7 @@ ADVISORY_EVIDENCE_KEYS = {
     "ROUTE-ADV-06-PARALLEL-REDUNDANT": "parallel_redundant",
     "ROUTE-ADV-07-PAD-EXIT": "pad_exits",
     "ROUTE-ADV-08-RETURN-VIA": "return_vias",
+    "PL-22-SILK-OVERLAP": "silk_pad_overlaps",
 }
 
 GROUND_NET_NAMES = {"GND", "AGND", "PGND", "DGND"}
@@ -747,6 +748,79 @@ def _audit_return_vias(
     }
 
 
+def _silkscreen_bbox(item: Dict[str, Any]) -> Optional[Tuple[float, float, float, float]]:
+    bbox = item.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
+        try:
+            x0, y0, x1, y1 = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
+            if x1 >= x0 and y1 >= y0:
+                return (x0, y0, x1, y1)
+        except (TypeError, ValueError):
+            pass
+    if "x" not in item or "y" not in item:
+        return None
+    text = str(item.get("text") or "").strip()
+    if not text:
+        return None
+    x = _float(item.get("x"))
+    y = _float(item.get("y"))
+    font_size = max(_float(item.get("font_size"), 35.0), 10.0)
+    width = max(len(text) * font_size * 0.62, font_size * 0.5)
+    rot = math.radians(_float(item.get("rotation"), 0.0))
+    hw = (abs(math.cos(rot)) * width + abs(math.sin(rot)) * font_size) * 0.5
+    hh = (abs(math.sin(rot)) * width + abs(math.cos(rot)) * font_size) * 0.5
+    return (x - hw, y - hh, x + hw, y + hh)
+
+
+def _audit_silk_pad_overlaps(
+    snapshot: Dict[str, Any],
+    normalized_pads: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+    min_clearance: float,
+) -> Dict[str, Any]:
+    raw_silk = snapshot.get("silkscreen")
+    included = isinstance(raw_silk, list)
+    if not included:
+        return {"checked": False, "overlaps": []}
+    overlaps: List[Dict[str, Any]] = []
+    for index, item in enumerate(raw_silk):
+        if not isinstance(item, dict):
+            continue
+        layer = int(_float(item.get("layer"), 0))
+        if layer not in (3, 4):
+            continue
+        target_copper = 1 if layer == 3 else 2
+        bb = _silkscreen_bbox(item)
+        if bb is None:
+            continue
+        sxmin, symin, sxmax, symax = bb
+        text = str(item.get("text") or "").strip()
+        silk_id = str(item.get("id") or f"silk#{index}")
+        for _raw_pad, npad in normalized_pads:
+            if not (npad["is_th"] or npad["layer"] == target_copper):
+                continue
+            pxmin = npad["x"] - npad["aabb_hw"]
+            pxmax = npad["x"] + npad["aabb_hw"]
+            pymin = npad["y"] - npad["aabb_hh"]
+            pymax = npad["y"] + npad["aabb_hh"]
+            dx = max(pxmin - sxmax, sxmin - pxmax, 0.0)
+            dy = max(pymin - symax, symin - pymax, 0.0)
+            gap = math.hypot(dx, dy)
+            if gap < min_clearance - 1e-6:
+                overlaps.append(
+                    {
+                        "silk_id": silk_id,
+                        "text": text,
+                        "layer": layer,
+                        "pad_id": str(npad["id"]),
+                        "net": str(npad["net"] or ""),
+                        "gap_mil": round(gap, 2),
+                        "xy_mil": [round((sxmin + sxmax) * 0.5, 2), round((symin + symax) * 0.5, 2)],
+                    }
+                )
+                break
+    return {"checked": True, "overlaps": overlaps}
+
+
 def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) -> Dict[str, Any]:
     """Return advisory route-hygiene metrics with reproducible evidence."""
     tracks = [
@@ -791,6 +865,8 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
         pad_exit_center_ratio,
     )
     return_via = _audit_return_vias(snapshot, vias, pours, thresholds)
+    silk_clearance = thresholds.get("silk_pad_clearance_min_mil", 2.0)
+    silk_overlap = _audit_silk_pad_overlaps(snapshot, normalized_pads, silk_clearance)
 
     return {
         "checked": {
@@ -799,6 +875,7 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
             "parallel_redundant": True,
             "pad_exit": pad_exit["checked"],
             "return_via": return_via["checked"],
+            "silk_overlap": silk_overlap["checked"],
         },
         "coverage": {
             "copper_layer_count": return_via["copper_layer_count"],
@@ -821,6 +898,9 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
             "return_via_candidate_count": (
                 len(return_via["candidates"]) if return_via["checked"] else None
             ),
+            "silk_pad_overlap_count": (
+                len(silk_overlap["overlaps"]) if silk_overlap["checked"] else None
+            ),
         },
         "evidence": {
             "fragments": fragments[:50],
@@ -831,6 +911,7 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
             "parallel_redundant": parallel_redundant[:50],
             "pad_exits": pad_exit["candidates"][:50],
             "return_vias": return_via["candidates"][:50],
+            "silk_pad_overlaps": silk_overlap["overlaps"][:50],
         },
     }
 
@@ -850,6 +931,12 @@ def _geometry_result(
         via_drill_min=thresholds.get("via_drill_min_mil", check_pcb_geom.VIA_DRILL_MIN_MIL),
         via_annular_min=thresholds.get(
             "via_annular_ring_min_mil", check_pcb_geom.VIA_ANNULAR_DIFF_MIN_MIL
+        ),
+        thermal_ep_min_dim=thresholds.get(
+            "thermal_ep_min_dim_mil", check_pcb_geom.THERMAL_EP_MIN_DIM_MIL
+        ),
+        thermal_ep_max_drill=thresholds.get(
+            "thermal_ep_max_drill_mil", check_pcb_geom.THERMAL_EP_MAX_DRILL_MIL
         ),
     )
 
@@ -892,20 +979,47 @@ def _parse_native_drc(path: Path) -> Dict[str, Any]:
     if not isinstance(payload, dict):
         raise ValueError("native DRC JSON root must be an object")
 
+    nested_drc = payload.get("drc") if isinstance(payload.get("drc"), dict) else {}
+
     def pick(*keys: str) -> Any:
         for key in keys:
             if key in payload and payload[key] is not None:
                 return payload[key]
+        for key in keys:
+            if key in nested_drc and nested_drc[key] is not None:
+                return nested_drc[key]
         return None
 
     total_count = pick("drcTotal", "totalCount", "total_count")
-    ratline_count = pick("ratTotal", "ratlines", "ratline_count")
+    raw_rat = pick("ratTotal", "ratlines", "ratline_count")
+    if isinstance(raw_rat, dict):
+        ratline_count = raw_rat.get("total")
+    elif isinstance(raw_rat, list):
+        ratline_count = len(raw_rat)
+    else:
+        ratline_count = raw_rat
     if total_count is None or ratline_count is None:
         raise ValueError("native DRC JSON must contain drcTotal/totalCount and ratTotal/ratlines")
-    groups = pick("drcGroups", "groups") or {}
+    raw_groups = pick("drcGroups", "groups")
+    groups: Dict[str, int] = {}
+    if isinstance(raw_groups, dict):
+        groups = {str(k): int(v) for k, v in raw_groups.items()}
+    elif isinstance(raw_groups, list):
+        for item in raw_groups:
+            if isinstance(item, dict) and item.get("name"):
+                groups[str(item["name"])] = int(item.get("count", 0) or 0)
+    violations = nested_drc.get("violations") if isinstance(nested_drc.get("violations"), list) else None
+    if not groups and violations:
+        for v in violations:
+            if isinstance(v, dict):
+                gkey = f"{v.get('ruleName', 'unknown')}/{v.get('errorType', 'unknown')}"
+                groups[gkey] = groups.get(gkey, 0) + 1
     rat_nets = pick("ratNets", "rat_nets") or {}
     if not isinstance(groups, dict) or not isinstance(rat_nets, dict):
         raise ValueError("native DRC groups and ratNets must be objects")
+    viol_is_array = payload.get("drcViolationsIsArray")
+    if viol_is_array is None and violations is not None:
+        viol_is_array = True
     return {
         "status": "ran",
         "source_file": str(resolved),
@@ -915,7 +1029,7 @@ def _parse_native_drc(path: Path) -> Dict[str, Any]:
         "ratline_count": int(ratline_count),
         "groups": groups,
         "rat_nets": rat_nets,
-        "violations_is_array": payload.get("drcViolationsIsArray"),
+        "violations_is_array": viol_is_array,
     }
 
 
@@ -1033,6 +1147,8 @@ def _geometry_details(rule_id: str, geometry: Dict[str, Any]) -> Tuple[List[str]
                 selected.append(error)
     elif rule_id == "GEO-05-VIA-SMD":
         selected = [error for error in errors if error.startswith("[VIA-SMD-BRIDGE]")]
+    elif rule_id == "GEO-05B-THERMAL-EP-VIA":
+        selected = [str(note) for note in geometry.get("thermal_ep_notes", [])]
     elif rule_id == "GEO-06-VIA-DRILL":
         selected = [error for error in errors if error.startswith("[VIA-DRILL-")]
     elif rule_id == "GEO-07-VIA-ANNULAR":
@@ -1123,6 +1239,12 @@ def _format_advisory(kind: str, item: Dict[str, Any]) -> str:
             f"reason={item.get('reason', '')} "
             f"nearest_gnd={item.get('nearest_ground_via_id', '')} "
             f"dist={distance_text} {location_text}"
+        ).strip()
+    if kind == "silk_pad_overlaps":
+        return (
+            f"silk_overlap L{item.get('layer', '?')} text={item.get('text', '')!r} "
+            f"pad={item.get('pad_id', '')}({item.get('net', '')}) "
+            f"gap={_float(item.get('gap_mil')):.2f} mil {location_text}"
         ).strip()
     return json.dumps(item, ensure_ascii=False, sort_keys=True)
 
@@ -1296,6 +1418,7 @@ def review_snapshot(
     inner_pour_layers = sorted(
         {int(_float(pour.get("layer"), 0)) for pour in inner_pours}
     )
+    silkscreen_included = isinstance(snapshot.get("silkscreen"), list)
     coverage = {
         "snapshot_schema": snapshot.get("schema"),
         "snapshot_valid": True,
@@ -1308,6 +1431,7 @@ def review_snapshot(
         "pour_20h_observable": bool(inner_pours),
         "pour_20h_verified": bool(inner_pours),
         "pour_20h_status": "verified" if inner_pours else "not_observable",
+        "silkscreen_included": silkscreen_included,
         "native_drc_ran": native_drc_ran,
         "native_drc": {
             "status": native_drc["status"],
@@ -1373,6 +1497,7 @@ def review_snapshot(
             "schema_error_count": len(_shadowed_geometry_errors(geometry_gate)),
             "summary": geometry_gate["summary"],
             "errors": geometry_gate["errors"][:200],
+            "thermal_ep_notes": geometry_gate.get("thermal_ep_notes", [])[:100],
             "planning_margin": {
                 "clearance_mil": planning_clearance,
                 "total_errors": geometry_planning["summary"]["total_errors"],

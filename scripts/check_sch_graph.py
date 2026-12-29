@@ -27,10 +27,15 @@ Note:
 """
 import argparse
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 
 EPS = 1e-6
+POWER_RAIL_RE = re.compile(r"(?i)^(\+?3v3|\+?3\.3v|\+?5v|vdd|vdda|vcc|vbus|\+?1v8|\+?2v5)$")
+HIGH_VOLTAGE_RAIL_RE = re.compile(r"(?i)^(\+?(9|12|15|20|24)v|vbus_pd|vin_12v|vin_24v)$")
+I2C_NET_RE = re.compile(r"(?i)(^|_)(sda|scl)\d*($|_)")
+LSE_NET_RE = re.compile(r"(?i)(^|_)(pc14|pc15|osc32_in|osc32_out)($|_)")
 
 
 def quant(x, y):
@@ -95,13 +100,115 @@ def validate_schema(data):
         errs.append("[SCHEMA] missing required top-level key 'wires'")
     elif not isinstance(data["wires"], list):
         errs.append("[SCHEMA] 'wires' must be a list")
-    for opt in ("flags", "labels", "exempt_cross_nets"):
+    for opt in ("flags", "labels", "exempt_cross_nets", "components", "texts"):
         if opt in data and not isinstance(data[opt], list):
             errs.append(f"[SCHEMA] optional key '{opt}' must be a list")
     return errs
 
 
-def check_schematic(data, allow_cross=False):
+def _seg_intersects_aabb(seg, bbox, inset=0.0):
+    """Return True if an orthogonal/general wire segment intersects AABB ``[xmin, ymin, xmax, ymax]``."""
+    if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+        return False
+    xmin, ymin, xmax, ymax = (
+        float(bbox[0]) + inset,
+        float(bbox[1]) + inset,
+        float(bbox[2]) - inset,
+        float(bbox[3]) - inset,
+    )
+    if xmax <= xmin or ymax <= ymin:
+        return False
+    x1, y1, x2, y2 = float(seg["x1"]), float(seg["y1"]), float(seg["x2"]), float(seg["y2"])
+    if max(x1, x2) < xmin or min(x1, x2) > xmax or max(y1, y2) < ymin or min(y1, y2) > ymax:
+        return False
+    if abs(y1 - y2) <= 1e-3:
+        return ymin <= y1 <= ymax and max(min(x1, x2), xmin) <= min(max(x1, x2), xmax)
+    if abs(x1 - x2) <= 1e-3:
+        return xmin <= x1 <= xmax and max(min(y1, y2), ymin) <= min(max(y1, y2), ymax)
+    # Fallback Liang-Barsky clip for diagonal segments
+    dx, dy = x2 - x1, y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x1 - xmin), (dx, xmax - x1), (-dy, y1 - ymin), (dy, ymax - y1)):
+        if abs(p) <= 1e-12:
+            if q < 0:
+                return False
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
+
+
+def _pin_designator(pin):
+    des = str(pin.get("designator") or "").strip()
+    if des:
+        return des
+    pid = str(pin.get("id") or "").strip()
+    if "." in pid:
+        return pid.split(".", 1)[0].strip()
+    return ""
+
+
+def _check_hardware_erc(pins, components):
+    """Run lightweight netlist-level embedded hardware ERC-Plus lint checks."""
+    hw_warnings = []
+    comp_meta = {}
+    for comp in components:
+        if isinstance(comp, dict) and comp.get("designator"):
+            comp_meta[str(comp["designator"]).strip()] = comp
+
+    net_designators = defaultdict(set)
+    for p in pins:
+        if p.get("nc"):
+            continue
+        net = str(p.get("net") or "").strip()
+        des = _pin_designator(p)
+        pname = str(p.get("pin_name") or p.get("name") or "").strip()
+        pid = str(p.get("id") or "").strip()
+        if net and des:
+            net_designators[net].add(des)
+
+        # 1) BOOT0 directly tied to hard power rail without 10k series resistor
+        if (re.search(r"(?i)\bboot0\b", pname) or re.search(r"(?i)\.boot0$", pid)) and POWER_RAIL_RE.match(net):
+            hw_warnings.append(
+                f"[ERC-BOOT0-DIRECT-VDD] pin={pid or pname} is tied directly to power rail '{net}' without a 10k series resistor"
+            )
+
+        # 2) USBLC6 VBUS pin tied to >5.5V PD/high-voltage rail
+        comp_name = str((comp_meta.get(des) or {}).get("name") or "")
+        if "USBLC6" in comp_name.upper() and HIGH_VOLTAGE_RAIL_RE.match(net):
+            hw_warnings.append(
+                f"[ERC-USBLC6-HIGH-VBUS] {des} ({comp_name}) pin={pid} connected to high-voltage rail '{net}' (>5.5V max rating)"
+            )
+
+    for net, des_set in sorted(net_designators.items()):
+        # 3) I2C SDA/SCL missing pull-up resistor
+        if I2C_NET_RE.search(net):
+            has_resistor = any(re.match(r"(?i)^r[np]?\d+$", d) for d in des_set)
+            if len(des_set) >= 2 and not has_resistor:
+                hw_warnings.append(
+                    f"[ERC-I2C-NO-PULLUP] I2C net '{net}' connects {sorted(des_set)} without any R* pull-up resistor"
+                )
+        # 4) 32.768kHz LSE crystal net simultaneously routed directly to header H*/J*/P*
+        if LSE_NET_RE.search(net):
+            has_xtal = any(re.match(r"(?i)^(y|x)\d+$", d) for d in des_set)
+            headers = sorted(d for d in des_set if re.match(r"(?i)^(h|j|p|cn)\d+$", d))
+            if has_xtal and headers:
+                hw_warnings.append(
+                    f"[ERC-LSE-HEADER-STUB] LSE crystal net '{net}' connects crystal and header {headers} directly without 0-ohm isolation"
+                )
+    return hw_warnings
+
+
+def check_schematic(data, allow_cross=False, strict_layout=False):
     schema_errors = validate_schema(data)
     if schema_errors:
         return {
@@ -126,6 +233,8 @@ def check_schematic(data, allow_cross=False):
     wires = list(data["wires"])
     flags = list(data.get("flags", []))
     labels = list(data.get("labels", []))
+    components = list(data.get("components", []))
+    texts = list(data.get("texts", []))
     exempt_pairs = {
         tuple(sorted(pair)) for pair in data.get("exempt_cross_nets", []) if len(pair) == 2
     }
@@ -205,6 +314,21 @@ def check_schematic(data, allow_cross=False):
                     errors.append(
                         f"[ISLAND-NO-ANCHOR] net={net} island#{idx} ({len(isl)} pts) has no NetFlag/NetLabel to bridge"
                     )
+        # Check duplicate same-net NetLabels on a single already-wired island
+        for idx, isl in enumerate(islands):
+            isl_labels = [
+                lb for lb in labels
+                if lb.get("net", "") == net and quant(lb["x"], lb["y"]) in isl
+            ]
+            if len(isl_labels) >= 2:
+                msg = (
+                    f"[DUPLICATE-ISLAND-LABEL] net={net} single connected wire island has "
+                    f"{len(isl_labels)} redundant NetLabels at {[quant(lb['x'], lb['y']) for lb in isl_labels]}"
+                )
+                if strict_layout:
+                    errors.append(msg)
+                else:
+                    warnings.append(msg)
 
     # 2) Short check:
     #    - foreign-net NetFlag/NetLabel overlapping at the same point
@@ -310,6 +434,61 @@ def check_schematic(data, allow_cross=False):
                         f"[DANGLING-WIRE-STUB] net={net} degree-1 wire endpoint at {pt} hits no same-net pin/flag/label"
                     )
 
+    # 7) Optional visual layout collision checks (text-over-wire, wire-through-component-body)
+    own_pin_pts_by_des = defaultdict(set)
+    for p in pins:
+        pdes = _pin_designator(p)
+        if pdes:
+            own_pin_pts_by_des[pdes].add(quant(p["x"], p["y"]))
+
+    layout_issues = []
+    for comp in components:
+        if not isinstance(comp, dict):
+            continue
+        bb = comp.get("body_bbox")
+        if not bb:
+            continue
+        des = str(comp.get("designator") or comp.get("id") or "?")
+        own_pts = own_pin_pts_by_des.get(des, set())
+        for idx, w in enumerate(wires):
+            if quant(w["x1"], w["y1"]) in own_pts or quant(w["x2"], w["y2"]) in own_pts:
+                continue
+            if _seg_intersects_aabb(w, bb, inset=2.5):
+                msg = (
+                    f"[BODY-WIRE-COLLISION] wire#{idx}(net={w.get('net')}) pierces component body "
+                    f"{des} bbox={bb}"
+                )
+                layout_issues.append(msg)
+
+    for tidx, txt in enumerate(texts):
+        if not isinstance(txt, dict):
+            continue
+        bb = txt.get("bbox")
+        label = str(txt.get("text") or "").strip()
+        if not bb or not label:
+            continue
+        kind = str(txt.get("kind") or "text")
+        tnet = str(txt.get("net") or "")
+        for idx, w in enumerate(wires):
+            if kind == "net_label" and tnet and tnet == str(w.get("net") or ""):
+                continue
+            if _seg_intersects_aabb(w, bb, inset=1.0):
+                msg = (
+                    f"[TEXT-WIRE-COLLISION] text#{tidx}({label!r}, parent={txt.get('parent_designator') or ''}) "
+                    f"overlaps wire#{idx}(net={w.get('net')}) at bbox={bb}"
+                )
+                layout_issues.append(msg)
+                break
+
+    if strict_layout:
+        errors.extend(layout_issues)
+    else:
+        warnings.extend(layout_issues)
+
+    # 8) Embedded hardware netlist ERC-Plus static lint
+    hw_warnings = _check_hardware_erc(pins, components)
+    warnings.extend(hw_warnings)
+
     return {
         "passed": len(errors) == 0,
         "summary": {
@@ -317,11 +496,17 @@ def check_schematic(data, allow_cross=False):
             "wires": len(wires),
             "flags": len(flags),
             "labels": len(labels),
+            "components": len(components),
+            "texts": len(texts),
+            "layout_collisions": len(layout_issues),
+            "hardware_erc_warnings": len(hw_warnings),
             "errors": len(errors),
             "warnings": len(warnings),
         },
         "errors": errors,
         "warnings": warnings,
+        "layout_issues": layout_issues,
+        "hardware_erc": hw_warnings,
     }
 
 
@@ -334,12 +519,19 @@ def main():
         action="store_true",
         help="Downgrade foreign orthogonal crossings from error to warning",
     )
+    parser.add_argument(
+        "--strict-layout",
+        action="store_true",
+        help="Promote text-wire, body-wire, and duplicate-label layout collisions to hard errors",
+    )
     args = parser.parse_args()
 
     with open(args.input_json, "r", encoding="utf-8") as f:
         data = json.load(f)
 
-    result = check_schematic(data, allow_cross=args.allow_cross)
+    result = check_schematic(
+        data, allow_cross=args.allow_cross, strict_layout=args.strict_layout
+    )
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:

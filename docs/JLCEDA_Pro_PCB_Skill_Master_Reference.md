@@ -283,7 +283,7 @@
 - **前置铁律（弹窗红字限制）**：嘉立创泪滴引擎明确约束 **“线条（Polyline 图形线）不会生成泪滴，必须用导线（Track）绘制”**。因此自动化脚本绘制所有铜层走线时，**必须调用 `eda.pcb_PrimitiveLine.create`（导线 Track），严禁用 `pcb_PrimitivePolyline.create` 代替铜层信号/电源走线**，否则后续无法生成原生泪滴！
 
 #### 1. 嘉立创 EDA 专业版【工具 → 泪滴】弹窗标准勾选参数（实测最佳配置）
-参考实测截图 `docs/img/teardrop_recommended_settings.png`：
+嘉立创 EDA 专业版【工具 → 泪滴】弹窗标准设置如下：
 
 | 区域 | 选项名称 | 标准设置 | 工程与 DFM 原因说明 |
 | :--- | :--- | :--- | :--- |

@@ -54,6 +54,14 @@ try:
     from check_pcb_geom import select_board_bbox as _select_board_bbox
 except ImportError:
     _select_board_bbox = None
+try:
+    from _eda_client import (
+        resolve_exe as _shared_resolve_exe,
+        resolve_project_index as _shared_resolve_project_index,
+    )
+except ImportError:
+    _shared_resolve_exe = None
+    _shared_resolve_project_index = None
 
 DEFAULT_EXE = r"D:/CodeAPP/LCEDA/lceda-pro/lceda-pro.exe"
 TH_LAYER = 12
@@ -63,6 +71,8 @@ DIRECTION_DEDUPE_DEG = 5.0
 
 
 def resolve_exe():
+    if _shared_resolve_exe is not None:
+        return _shared_resolve_exe()
     env_exe = os.environ.get("LCEDA_PRO")
     if env_exe:
         return env_exe
@@ -918,10 +928,22 @@ def cmd_apply(args):
         print(f"error: lceda-pro executable not found: {exe}", file=sys.stderr)
         return 2
     ensure_safety(exe, args.session)
-    project = Path(args.project) if args.project else session_project_path(exe, args.session)
+    raw_project = Path(args.project) if args.project else session_project_path(exe, args.session)
+    project = None
+    if raw_project is not None:
+        if _shared_resolve_project_index is not None:
+            try:
+                project = _shared_resolve_project_index(raw_project)
+            except RuntimeError:
+                project = None
+        elif raw_project.is_dir():
+            cands = sorted(p for p in raw_project.iterdir() if p.is_file() and p.suffix.lower() == ".eprj3")
+            project = cands[0].resolve() if len(cands) == 1 else None
+        elif raw_project.is_file():
+            project = raw_project.resolve()
     if project is None or not project.is_file():
         print(
-            "error: cannot resolve the session project path; pass --project <abs path .eprj2|.eprj3>",
+            "error: cannot resolve the session project path; pass --project <abs path .eprj2|.eprj3|eprj3-dir>",
             file=sys.stderr,
         )
         return 2

@@ -780,13 +780,13 @@ class Router:
         return tr, vi
 
 
-def dedupe_vias(vias):
-    seen, out = set(), []
+def dedupe_vias(vias, tol=0.6):
+    placed, out = [], []
     for v in vias:
-        k = (v["net"], round(v["x"] * 2), round(v["y"] * 2))
-        if k in seen:
+        vnet, vx, vy = str(v.get("net", "")), float(v["x"]), float(v["y"])
+        if any(pnet == vnet and math.hypot(px - vx, py - vy) <= tol for pnet, px, py in placed):
             continue
-        seen.add(k)
+        placed.append((vnet, vx, vy))
         out.append(v)
     return out
 
@@ -860,13 +860,16 @@ def main():
 
     all_vias = dedupe_vias(all_vias)
     if a.mode == "pad":
-        existing = {
-            (v["net"], round(v["x"] * 2), round(v["y"] * 2))
+        existing = [
+            (str(v.get("net", "")), float(v["x"]), float(v["y"]))
             for v in snap.get("vias", [])
-        }
+        ]
         all_vias = [
             v for v in all_vias
-            if (v["net"], round(v["x"] * 2), round(v["y"] * 2)) not in existing
+            if not any(
+                pnet == str(v.get("net", "")) and math.hypot(px - float(v["x"]), py - float(v["y"])) <= 0.6
+                for pnet, px, py in existing
+            )
         ]
     plan = {"replace_nets": routed_nets, "tracks": all_tracks, "vias": all_vias}
     if a.allow_micro_via:

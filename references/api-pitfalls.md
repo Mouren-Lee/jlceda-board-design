@@ -8,8 +8,9 @@
 | :-: | :--- | :--- | :--- |
 | 1 | 重启后沿用旧 `sessionId` 或只调 `activateDocument` | `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | `open --path` 的返回值直接取 `value.sessionId`；`session list` 可能滞后或为空，仅作校验；操作前 `const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `activateDocument(tab)` |
 | 1b | V4.1.140 只查全局 `mode query`，或沿用旧的不带 `--session` 的 `mode switch` | 当前会话可能仍是 `ONLINE`/`OFFLINE`；`mode switch` 报参数错误；切换用户 GUI 窗口会返回 `MODE_SWITCH_LOCKED` | 用 `open --path <工程> --mode half_offline` 建立 CLI 会话；用 `mode query --session <sessionId>` 核验；`mode switch --session <sessionId> --target half_offline` 仅用于 CLI 打开的会话 |
-| 1c | 新建 CLI/headless 会话后立即调用 `openDocument` 或 DRC | `EXECUTION_ERROR`：“指定的主题消息在对应的画布内没有相关订阅” | 先轮询 `eda.dmt_Project.getCurrentProjectInfo()`，直到 `data.length > 0`，从 `data[0].pcb.uuid` 取目标 PCB；再 `openDocument`、等待短暂加载并激活。`scripts/check_pcb_drc_ratlines.js` 已内置该等待 |
-| 2 | 对已打开页面调 `waitForDocumentReady(tab, 30000)` | 白等 30s 超时 | 直接 `openDocument` + `activateDocument`；原理图再 `sch_Document.waitForAllDocsConsistent({timeoutMs:30000})`；PCB 无 `waitForAllDocsConsistent`，用短暂等待 + `save()` + 文件时间戳核验 |
+| 1c | 新建 CLI/headless 会话后立即调用 `openDocument`、`sch_Source*` 或 DRC | `EXECUTION_ERROR` 或拿到空列表 | 先轮询 `eda.dmt_Project.waitForReady(undefined, 2000)` 直到返回 `true`，再 `getAllPcbsInfo()` / `getAllSchematicsInfo()` 取目标文档；`scripts/export_pcb_snapshot.py`、`export_sch_snapshot.py` 与 `check_pcb_drc_ratlines.js` 已内置该等待 |
+| 1d | PowerShell 直接裸调 `lceda-pro.exe --help` / `open`（无管道），或客户端未启动时直接 `open` | PowerShell 对 GUI 子系统程序不捕获 stdout，输出为空；冷启动约 18~20s 超出 `open` 内置 15s 上限报 `SPAWN_OWNER_TIMEOUT` | PowerShell 交互命令统一加 `\| Out-String`（或走 Bash / Python `subprocess`）；脚本侧复用 `scripts/_eda_client.py` 自动轮询 `doctor` 预热就绪后再 `open` |
+| 2 | 旧版对已打开页调 `waitForDocumentReady(tab, 30000)` 曾超时；PCB 调不存在的 `pcb_Document.waitForAllDocsConsistent` | V4.1.140 已修复 `waitForDocumentReady`（已打开页复用 ~3s 返回 `true`），但 `pcb_Document` 仍无 `waitForAllDocsConsistent` | 打开文档统一 `const tab = await eda.dmt_EditorControl.openDocument(uuid)` + `waitForDocumentReady(tab, 45000)` + `activateDocument(tab)`；原理图写入后加 `sch_Document.waitForAllDocsConsistent({timeoutMs:30000})` |
 | 3 | `dmt_EditorControl.zoomToBoardOutline()` | `TypeError: is not a function` | `eda.pcb_Document.zoomToBoardOutline()`；原理图用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
 | 4 | 重启后 PCB 只见顶层 | 非激活层处于隐藏/单层显示 | `pcb_Layer.setInactiveLayerDisplayMode(0)` + `setInactiveLayerTransparency(0)` + `selectLayer(1)` + `pcb_Document.zoomToBoardOutline()` |
 | 5 | 用 `--args` 传几十 KB JSON / PowerShell 内联 `python -c "..."` | 命令行截断 / 引号解析错 | Python 把 JSON 写进临时 `.js` 顶部，`invoke --code-file`；检查逻辑写成独立 `.py` |
@@ -19,7 +20,7 @@
 
 | # | 错误/危险写法 | 后果 | 正确写法 |
 | :-: | :--- | :--- | :--- |
-| 6 | 调 `sch_SourcePrimitive*`（update/add/removeNetLabel） | 半离线 CLI 下高概率挂起超时（忽略 `doc api` 里推荐 CLI 用 `SCH_SourcePrimitive*` 的静态注释） | 已打开并激活图页后，统一用 `sch_PrimitiveComponent / Pin / Wire / Attribute / Rectangle / Text` |
+| 6 | 未等 `dmt_Project.waitForReady()` 就抢调 `sch_Source*`，或写完 `sch_Source*` 不等屏障就读网表/磁盘 | 工程树未就绪时报 `ok:false` 或旧版本挂起；写完立即读网表拿到旧快照 | V4.1.140 实测工程树 `waitForReady` 后，`sch_SourcePin.getGeometry` 仅 ~17 ms 即可返回全部引脚 `side` 出线朝向与旋转镜像后 `bodyBBox`（见 `scripts/export_sch_snapshot.py`）；画布批量创建继续推荐已充分验证的 `sch_PrimitiveComponent / Pin / Wire / Attribute / Rectangle / Text`，若配合 `easyeda-cli` 用 `sch_Source*` 写入则必等 `waitForPersistReady` / `waitForAllDocsConsistent` |
 | 7 | `lib_Device.search("TPS2553")` 不带分页参数 | 全库检索 30s 超时 | `lib_Device.search("C55266", undefined, undefined, undefined, 5, 1)` |
 | 8 | `sch_PrimitiveComponent.create` 传 16 位短缓存 UUID 或漏传 `addIntoPcb` | 16 位 UUID 挂死 120s；漏传 `addIntoPcb=true` 导致导出网表和转 PCB 漏掉该器件 | 查 32 位云端 UUID，并传满 8 参数：`create(dev, x, y, undefined, rot, mirror, true, true)` |
 | 9 | 调 `sch_PrimitiveComponent.initUuid()` 或未绑定 UUID 就直接调 `createNetFlag` | `initUuid()` 超时；直接 `createNetFlag` 找不到符号报错，导致退化去贴文字标签 | 先调 `setNetFlagComponentUuid_Power(DEV_PWR)` 与 `setNetFlagComponentUuid_Ground(DEV_GND)` 绑定离线库持久 UUID，再 `createNetFlag("Power"\|"Ground", net, x, y, 0, false)` |
@@ -59,7 +60,7 @@
 | 30 | 原理图 `getPngFile({resolution:{width:2800}})` | 超 60s 或 `bad filter type` | 宽度 `2000~2200`，`--timeout 120000`；用户编辑时不要导出 |
 | 31 | 调 `sys_FileSystem.saveFile(file)` 导出制造文件 | 弹原生保存框阻塞自动化 | JS 内 `new Uint8Array(await file.arrayBuffer())` 转 Base64 回传 Python 写盘 |
 | 32 | 按 UTF-8 + 逗号解析嘉立创 `BOM.csv`/`CPL.csv` | 乱码/列错 | 实为带 `FF FE` 头的 UTF-16LE + 制表符 `\t` |
-| 33 | 直接写 `.eprj2` 数据库，或在编辑器打开时手改 `.eprj3` 源文件 | `.eprj2` 可能损坏；`.eprj3` 与编辑器双向同步可能产生覆盖/竞态 | `.eprj2` 只读可 `sqlite3.connect('file:...?mode=ro', uri=True)`；`.eprj3` 源文件可只读审计并用 `lceda-pro format validate` 复核；本 Skill 的修改统一走 EDA API + `save()` |
+| 33 | 直接写 `.eprj2` 数据库，或在编辑器打开时手改 `.eprj3` 源文件；只备份 `.eprj3` 索引文件；对编辑器存量 `.esch2/.epcb2` 裸跑严格 `format validate` | `.eprj2` 损坏；`.eprj3` 双向同步冲突；只拷 `.eprj3` 索引会漏掉 `sch/` 与 `pcb/` 导致无法回滚；严格 `format validate` 顶层 `ok:true` 但内层 `value.ok:false` 报大量存量缺省字段 `SCHEMA_REQUIRED` | 修改统一走 EDA API + `save()`；备份使用 `drc_guard.py` / `_eda_client.py` 整目录复制；存量 `.eprj3` 源文件用 `lceda-pro format validate --lenient --file <path>` 并检查 `value.ok` 及 `REF_DANGLING` |
 | 34 | `save()` 返回 `true` 就认为落盘 | 在线/半离线都可能未真正落盘 | `os.stat` 核对 `.eprj2` 文件或 `.eprj3` 工程源文件/索引的 `st_mtime`/`st_size`，`getSplitScreenTree()` 全部 `isUnSaved === 0` |
 | 35 | `pcb_MathPolygon.createPolygon` 画折线多边形后 `pcb_PrimitiveFill.create` 报 `Cannot read properties of undefined (reading 'primitiveId')` | 折线路径未显式闭合，Fill 内部取不到闭合面；`'R'`/`'CIRCLE'` 模式不触发 | 折线路径末尾追加首点：`[x0, y0, 'L', x1, y1, ..., x0, y0]` |
 | 36 | `lib_Footprint.getGeometry(fpUuid, "project")` 读取系统库封装 | 系统库封装返回 `null`，拿不到 `fullBBox`/焊盘 | 第二条参数必须传 `libraryUuid`：`lib_Footprint.getGeometry(fpUuid, libraryUuid)`；可先用 `lib_Footprint.get(fpUuid)` 取库 UUID（LCSC 系统库常用 `0819f05c4eef4c71ace90d822a990e87`）；字段不确定时先跑 `scripts/probe_eda_api.js` |

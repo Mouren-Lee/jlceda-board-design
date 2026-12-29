@@ -56,19 +56,19 @@ description: >-
 - **严格只读**：输入是 `pcb_snapshot.json`；不打开、不修改原工程。审板命令：
   `python scripts/pcb_review.py tmp/pcb_snapshot.json --output-json tmp/pcb_review.json --output-html tmp/pcb_review.html`。
 - **审板规则唯一来源**：审板可评估的规则 ID、阈值、硬门禁/提示级别和证据字段统一登记在 `rules/constraints.json`（含 snapshot 可机判项与可接入的原生 DRC/Gerber 项；未实现能力以 `status=planned` 记录）；设计指南与不可机判规则见 `references/`。几何检查、离线 DRC 和编辑门禁读取默认阈值。
-- **两级状态**：`hard_gate_status` 只反映几何/离线 DRC 硬门禁；`delivery_status` 是 `blocked` / `review_required` / `local_gates_passed`。`local_gates_passed` 不等于可投板，原生 DRC、Gerber 死铜和制造文件一致性必须另行实测。
+- **两级状态**：`hard_gate_status` 只反映已评估的硬规则（默认为几何/离线 DRC；传入 `--native-drc` / `--gerber` 后同时计入原生 DRC、飞线与 Gerber 硬规则）；`delivery_status` 是 `blocked` / `review_required` / `local_gates_passed`。`local_gates_passed` 不等于可投板，原生 DRC、Gerber 死铜和制造文件一致性必须另行实测。
 - **证据化输出**：每条失败规则带 `rule_id`、观测值/阈值、来源、样本明细和坐标（可用时）；报告写入 snapshot 与规则表的 SHA-256（安全哈希，Secure Hash Algorithm 256），HTML 支持图层开关、缩放、拖拽和问题定位。
 - **未知不冒充通过**：snapshot 没有内层铺铜时，20H 标记为 `not_observable`；没有铺铜锚定信息时，悬空线头提示不执行；原生 DRC 和 Gerber 未运行时明确标记 `not_run`。独立会话跑出的原生 DRC JSON 可用 `--native-drc` 接入 `DRC-01-NATIVE` / `RAT-01-NATIVE`，Gerber 包可用 `--gerber` 接入 `GER-01-CONSISTENCY` / `GER-02-G36`，且必须核对输入属于同一工程与保存版本。
 
 ## 伴生 Skill 接入原则
 
 - **本 Skill 是领域层**：负责硬件工作流、规则、门禁和交付证据；官方 Skill（`easyeda-cli`、`easyeda-format`、`easyeda-api`、`extension-dev`）是可选底层工具，不存在时回退至本地 `lceda-pro` CLI 与本仓库脚本独立运行，详见 `docs/companion-skills.md`。
-- 官方 `easyeda-api` v2.x 不再包含 WebSocket Bridge；API 查询/扩展开发用其文档，实时 MCP/HTTP 操作使用官方 `run-api-gateway` 扩展；官方 Skill 与客户端冲突时以 `lceda-pro --help` / `doc` 为准。
+- 官方 `easyeda-api` v2.x 不再包含旧 WebSocket Bridge；V4.1.140 客户端已原生内置 `lceda-pro --mcp stdio|http` MCP 服务（扩展侧实时网关亦可用官方 `run-api-gateway`）；官方 Skill 与客户端冲突时以 `lceda-pro --help` / `doc` 为准。
 
 ## 快速护栏（最容易出事的 18 条）
 
 - **原理图版面铁律**：`≥ 20` 颗器件（或含 `≥ 32` 脚主控/多排针）先扩 **A3 (`1650×1170`)**；必画**彩色虚线分区框 + 编号标题 + 备注框**；严格执行**三级连线（同区绿线直连 + 绑定离线 UUID 的 `Power/Ground` 符号 + 仅跨区信号用 `NetLabel`）**，严禁全图短桩贴文字飞标。
-- 原理图只用 `sch_Primitive*` 底层图元 API；`sch_SourcePrimitive*` 在半离线 CLI 下易挂起超时。
+- **原理图 API 协同**：V4.1.140 下先等待 `dmt_Project.waitForReady()` 后，`sch_SourcePin.getGeometry`（~17 ms 一次拿齐引脚出线边 `side` 与旋转镜像后 `bodyBBox`）与 `sch_SourceDocument.waitForPersistReady` 可安全只读/屏障调用；画布图元批量创建继续推荐已充分验证的 `sch_Primitive*`（勿在工程未 `waitForReady` 前抢调 `sch_Source*`）。
 - `lib_Device.search` 必传分页参数；`sch_PrimitiveComponent.create` 必传 32 位云端 UUID，且第 7/8 参数 `addIntoBom=true, addIntoPcb=true` 必传。
 - `sch_PrimitivePin.modify` 标 NC 必带原坐标 `{ x, y, noConnected: true }`，否则引脚 Y 坐标被取反。
 - `sch_PrimitiveWire.create` 传扁平 `[x1,y1,x2,y2]`，端点对齐 5 栅格；删父导线会连带删其 `NetLabel`（`sch_PrimitiveAttribute.delete` 无效）。
@@ -81,17 +81,17 @@ description: >-
 - `getRatlines` 返回分页对象 `{items,total}`，传 `{limit:500}` 读 `.items`。
 - 截图/导出：PCB 用 `openDocument` 返回的 `actualTab` 调 `getCurrentRenderedAreaImage`（禁用 `pcb.getPngFile`）；制造文件用 JS `file.arrayBuffer()` 转 Base64 回传写盘（禁用 `sys_FileSystem.saveFile`）。
 - **删除/重建竞态**：批量 `delete()` 后等 `600~800 ms` 并 `getAll()` 确认目标已消失再 `create`，防止 LCEDA 自动合并新旧同网线段。
-- **V4.1.140 CLI 变化**：`open` 默认 headless，只有加 `--no-headless` 才显示窗口；`open --mode half_offline` 可直接指定会话模式；`mode switch --session <id> --target half_offline` 只作用于 CLI 打开的会话，用户 GUI 窗口会被锁定。
+- **V4.1.140 CLI 与 PowerShell 注意事项**：`open` 默认 headless（加 `--no-headless` 才显示窗口），支持 `open --mode half_offline` 与会话级 `mode query --session <id>`；PowerShell 裸调 `lceda-pro.exe` 无法捕获 stdout，**必须通过管道 `| Out-String` 或本仓库 Python 脚本（内置 `doctor` 冷启动预热，避免 15s `SPAWN_OWNER_TIMEOUT`）调用**。
 - **图元层级**：`PCB_PrimitiveLine` / `PCB_PrimitiveArc` 仅用于铜层；板框、丝印等非铜层几何使用 `PCB_PrimitivePolyline` 或其他对应图元（V4.1.140 的类型定义已收窄为铜层）。
-- **`.eprj3` 兼容**：`.eprj3` 是文件夹工程，用 `open --path <...eprj3>`；只读审计用 `scripts/check_eprj3.py`，PCB 几何快照仍用 `scripts/export_pcb_snapshot.py`（可传工程目录或索引文件）；备份必须复制整个工程目录，源文件可用 `lceda-pro format validate --file ...` 校验。
-- **过孔与零盘中孔红线**：统一按 `外径/孔径` 书写，免费标准孔 **`24/12 mil (0.6/0.3 mm)`**（紧凑 `20/12 mil`，孔径 `≥ 0.30 mm ≈ 11.8 mil`、环宽差 `≥ 0.20 mm ≈ 7.8 mil`）；**严禁无塞孔盘中孔（同网/异网过孔外缘距任何 SMD 焊盘边缘必须 `≥ 8.0 mil`）**；API `Via.create(net, x, y, hole, dia)` 孔径在前、外径在后。
+- **`.eprj3` 兼容**：`.eprj3` 是文件夹工程，用 `open --path <...eprj3>`；只读审计用 `scripts/check_eprj3.py`，原理图/PCB 快照用 `scripts/export_sch_snapshot.py` / `scripts/export_pcb_snapshot.py`（均支持工程目录或索引文件）；`drc_guard.py` 与 `add_teardrops.py` 无论传目录还是 `.eprj3` 索引均自动整目录备份；存量源文件用 `lceda-pro format validate --lenient --file ...` 复核 `value.ok`。
+- **过孔与盘中孔分级红线**：统一按 `外径/孔径` 书写，免费标准孔 **`24/12 mil (0.6/0.3 mm)`**（紧凑 `20/12 mil`，孔径 `≥ 0.30 mm ≈ 11.8 mil`、环宽差 `≥ 0.20 mm ≈ 7.8 mil`）；**严禁普通贴片引脚无塞孔盘中孔（同网/异网过孔外缘距普通 SMD 焊盘边缘必须 `≥ 8.0 mil`）**；仅 QFN/PowerPAD 底部大型中心散热焊盘（短边 `≥ 80 mil`）内完全内含的同网导热小孔豁免 P0 阻断并归入 `GEO-05B-THERMAL-EP-VIA` 提示复核；API `Via.create(net, x, y, hole, dia)` 孔径在前、外径在后。
 
 ## 参考文件与脚本路由（按需读取，不要一次性全读）
 
 | 需要做… | 读取 / 调用 |
 | :--- | :--- |
 | 具体命令、新建工程、四候选布局选版、保存核验 | `references/workflow-sop.md` |
-| 原理图 A4/A3 升幅、分区架构、三级连线、流经式 TVS 与离线 6 大断言 | `references/schematic-rules.md` & `scripts/check_sch_graph.py` |
+| 原理图 A4/A3 升幅、分区架构、三级连线、离线 6 大断言、文字防撞与硬件 ERC-Plus | `references/schematic-rules.md`、`scripts/export_sch_snapshot.py` & `scripts/check_sch_graph.py` |
 | 通用嵌入式硬件选型（电源树/防倒灌/LDO 封装协同/总线/ADC/驱动/MCU 晶振） | `references/hardware-rules.md` |
 | 调用任何 EDA API 前核对签名与版本差异 | `references/api-pitfalls.md` & `scripts/probe_eda_api.js` |
 | 2/4 层叠层、层次化模块化布局、纯 135° 布线、铺铜、泪滴、Gerber 死铜、丝印 | `references/pcb-rules.md` |
@@ -100,7 +100,8 @@ description: >-
 | DRC 修复前快照、反弹/连续无进展两次熔断、校验后回滚 | `scripts/drc_guard.py` & `references/pcb-drc-cleanup-playbook.md` §2.1 |
 | 交付投板前 8 项硬门禁与补充终检 | `references/release-checklist.md` |
 | 官方伴生 Skill 分层职责与可选安装（默认 dry-run） | `docs/companion-skills.md` & `scripts/install_companions.py` |
-| 在运行会话中执行 JS 脚本并保存 JSON 输出 | `scripts/invoke_save.py` |
+| 在运行会话中执行 JS 脚本 / 统一 CLI 预热与工程路径底座 | `scripts/invoke_save.py` & `scripts/_eda_client.py` |
+| 从 `.eprj2` / `.eprj3` 只读导出原理图快照（含引脚 `side`、`body_bbox`、导线与文本包围盒） | `scripts/export_sch_snapshot.py` |
 | 只读审计 `.eprj2` SQLite 结构、分支与 `.epro2` 备份状态 | `scripts/check_eprj2.py` |
 | 只读审计 `.eprj3` 索引、跨文档引用与 `.esch2/.epcb2/.epan2` 记录流 | `scripts/check_eprj3.py` |
 | 从 `.eprj2` / `.eprj3` 只读导出 PCB 快照（含器件/焊盘/走线/过孔/覆铜/禁铺区） | `scripts/export_pcb_snapshot.py` |
@@ -118,7 +119,8 @@ description: >-
 | 运行 3 个离线回归测试案例（USB_TTL_232_485 / STM32F103C8T6 / AT32F407RCT7） | `tests/run_cases.py` |
 | 复跑确定性 4 层审板案例档案（含 20H、RT-32/L18 与 SHA-256 校验） | `cases/at32f407rct7_minsys/verify.py` |
 | 运行高风险脚本离线冒烟（`.eprj3` 审计 / 原理图图检查 / 泪滴计划 / A* 布线 / 编辑双门禁） | `tests/test_tool_smoke.py` |
-| 只读审板（含 RT-32 焊盘出线与 L18 回流地孔提示）、原生 DRC/Gerber 证据、可复核 JSON / 单文件 HTML 与覆盖边界 | `references/review-report.md` & `scripts/pcb_review.py` |
+| 客户端升级后对本地 `.eprj2` / `.eprj3` 执行单会话只读真机全链路回归（含 SHA-256 零篡改校验） | `tests/run_live_smoke.py` |
+| 只读审板（含 RT-32 焊盘出线、L18 回流地孔、PL-22 丝印重叠与 QFN 散热孔提示）、原生 DRC/Gerber 证据、可复核 JSON / 单文件 HTML | `references/review-report.md` & `scripts/pcb_review.py` |
 | 统一规则 ID、阈值、证据字段、硬门禁/提示级别 | `rules/constraints.json` & `scripts/rule_registry.py` |
 
 ## 交付时的沟通
