@@ -1,7 +1,7 @@
 """Build the installable skill archive under output/ with a SHA-256 sidecar.
 
 Usage:
-    python scripts/build_install_zip.py [--date YYYY-MM-DD] [--output PATH]
+    python scripts/build_install_zip.py [--version X.Y.Z] [--output PATH]
 
 The archive contains a single top-level folder ``jlceda-board-design/`` with
 the skill entry point, references, rules, scripts, tests, and documentation.
@@ -9,15 +9,17 @@ Development-only folders and caches are excluded, and zip timestamps are fixed
 so identical source trees produce identical archives.
 """
 import argparse
-import datetime
 import hashlib
 import os
+import re
 import sys
 import zipfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARCHIVE_ROOT = "jlceda-board-design"
+VERSION_FILE = "VERSION"
 FIXED_DATE_TIME = (1980, 1, 1, 0, 0, 0)
+VERSION_PATTERN = re.compile(r"v?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)")
 
 INCLUDE_ENTRIES = (
     ".gitignore",
@@ -25,6 +27,7 @@ INCLUDE_ENTRIES = (
     "AGENTS.md",
     "README.md",
     "SKILL.md",
+    VERSION_FILE,
     "cases",
     "docs",
     "references",
@@ -36,6 +39,28 @@ INCLUDE_ENTRIES = (
 EXCLUDED_DIRS = {"__pycache__", ".pytest_cache", ".jlceda_tmp"}
 EXCLUDED_FILES = {".DS_Store", "Thumbs.db"}
 EXCLUDED_SUFFIXES = (".pyc", ".pyo")
+
+
+def normalize_version(value):
+    """Return a bare SemVer string, accepting an optional leading ``v``."""
+    match = VERSION_PATTERN.fullmatch(value.strip())
+    if not match:
+        raise ValueError(f"invalid version {value!r}; expected X.Y.Z")
+    return match.group(1)
+
+
+def read_version(repo_root=REPO_ROOT):
+    """Read and validate the repository VERSION file."""
+    version_path = os.path.join(repo_root, VERSION_FILE)
+    with open(version_path, encoding="utf-8") as handle:
+        return normalize_version(handle.read())
+
+
+def default_output_path(version, repo_root=REPO_ROOT):
+    """Return the versioned install archive path."""
+    return os.path.join(
+        repo_root, "output", f"jlceda-board-design-v{normalize_version(version)}.zip"
+    )
 
 
 def iter_install_files(repo_root=REPO_ROOT):
@@ -81,16 +106,19 @@ def posixpath_join(root, relative):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Build the JLCEDA board design install archive")
-    parser.add_argument("--date", default=datetime.date.today().isoformat(), help="archive date tag")
-    parser.add_argument("--output", help="output zip path (default: output/<name>-<date>.zip)")
+    parser.add_argument("--version", help="release version (default: VERSION file)")
+    parser.add_argument("--output", help="output zip path (default: output/<name>-v<version>.zip)")
     args = parser.parse_args(argv)
+
+    try:
+        version = normalize_version(args.version) if args.version else read_version()
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     if args.output:
         output_path = os.path.abspath(args.output)
     else:
-        output_path = os.path.join(
-            REPO_ROOT, "output", f"jlceda-board-design-{args.date}.zip"
-        )
+        output_path = default_output_path(version)
 
     digest = build_archive(output_path)
     checksum_path = output_path + ".sha256"
@@ -98,6 +126,7 @@ def main(argv=None):
         handle.write(f"{digest}  {os.path.basename(output_path)}\n")
 
     print(f"archive: {output_path}")
+    print(f"version: {version}")
     print(f"files: {sum(1 for _ in iter_install_files(REPO_ROOT))}")
     print(f"bytes: {os.path.getsize(output_path)}")
     print(f"sha256: {digest}")

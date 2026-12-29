@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 TEST_DIR = Path(__file__).resolve().parent
@@ -19,6 +20,7 @@ from common import FIXTURES, SCRIPTS, run_script
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+import build_install_zip
 from export_pcb_snapshot import resolve_project
 
 
@@ -36,6 +38,28 @@ def write_record(path: Path, doc_type: str, uuid: str) -> None:
 
 
 class TestToolSmoke(unittest.TestCase):
+    def test_build_install_zip_uses_versioned_archive_name(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo = Path(temp_dir)
+            (repo / "VERSION").write_text("v1.2.1\n", encoding="utf-8")
+            (repo / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+
+            self.assertEqual(build_install_zip.read_version(repo), "1.2.1")
+            self.assertEqual(
+                Path(build_install_zip.default_output_path("1.2.1", repo)).name,
+                "jlceda-board-design-v1.2.1.zip",
+            )
+            with self.assertRaises(ValueError):
+                build_install_zip.normalize_version("2026-12-29")
+
+            output = repo / "release.zip"
+            digest = build_install_zip.build_archive(output, repo_root=repo)
+            with zipfile.ZipFile(output) as archive:
+                names = set(archive.namelist())
+            self.assertIn("jlceda-board-design/VERSION", names)
+            self.assertIn("jlceda-board-design/SKILL.md", names)
+            self.assertEqual(len(digest), 64)
+
     def test_resolve_project_accepts_eprj3_directory(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "Demo_eprj3"
