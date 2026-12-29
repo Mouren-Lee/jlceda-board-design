@@ -19,7 +19,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 ### 主要能力
 
 - **半离线安全流程**：强制使用 `HALF_OFFLINE` 模式，以本地 `.eprj2` / `.eprj3` 为唯一事实源；写入前备份文件或整个工程目录并原地修改，写入后显式保存并核对磁盘状态。
-- **原理图自动化**：A4/A3 自适应图幅、模块化彩色虚线分区、三级连线、立创基础库优先选型、网表零差异校验。
+- **原理图自动化与静态校验**：A4/A3 自适应图幅、模块化彩色虚线分区、三级连线、立创基础库优先选型、`export_sch_snapshot.py` 快照导出、6 大图论断言、文字/本体压线碰撞检测及硬件网表 ERC-Plus 静态检查。
 - **硬件选型规则**：覆盖电源树、防反接/防倒灌、LDO/MLCC 选型、Type-C、通信接口、模拟采集、继电器/MOS 驱动和 MCU 最小系统。
 - **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
 - **多方案布局评估（可选）**：借鉴 CuMind 的四方案思路，支持关键链路、通道、电源回流、空间装配四类候选，同条件试布后对比并由用户选版。
@@ -28,7 +28,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 - **工程结构审计**：只读检查 `.eprj2` 的 SQLite 完整性、分支和文档引用，以及 `.eprj3` 的索引、跨文档引用与 `.esch2/.epcb2/.epan2` 记录流。
 - **`.eprj3` 离线只读诊断**：无 EDA 会话时可用 `scripts/parse_eprj3_board.py` 解析 `.epcb2` 记录流，输出带 `fidelity` 标记的非权威 board model，仅用于 advisory 审板；`.eprj2` 几何不解析。
 - **`.eprj2` / `.eprj3` 几何导出、离线 DRC 与布局评分**：通过 JLCEDA API 只读导出 PCB 快照，运行几何断言、DRC-lite 违例分簇、多层 A* 重布、局部编辑推送和本地启发式布局评分。
-- **可验证审板报告**：以 `rules/constraints.json` 为审板可评估规则源，把几何门禁、离线 DRC、原生 DRC/Gerber 证据、布局评分和路线提示汇总为带规则 ID、观测值/阈值、证据位置和覆盖边界的 JSON / 单文件 HTML 报告。
+- **可验证审板报告**：以 `rules/constraints.json` 为审板可评估规则源，把几何门禁（含 QFN/PowerPAD 散热孔分级）、离线 DRC、原生 DRC/Gerber 证据、丝印压焊盘检查（PL-22）、布局评分（支持阶段 4 纯摆件与布线完成两阶段）和路线提示汇总为带规则 ID、观测值/阈值、证据位置和覆盖边界的 JSON / 单文件 HTML 报告。
 - **官方 Skill 伴生架构**：可叠加 `easyeda-cli`、`easyeda-format` 和按需 `easyeda-api`，同时保留无官方 Skill 时的本地回退路径；提供默认干跑、显式 `--yes` 才执行的安装脚本。
 - **交付闭环**：Gerber、BOM、CPL 导出与 8 项投板出厂 CheckList。
 
@@ -48,6 +48,8 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 ```
 
 将克隆后的目录放入你的 Agent 技能目录，或让 Agent 直接读取本仓库的 `SKILL.md`。`SKILL.md` 是入口，`references/` 中的文档应按当前任务按需读取，不要一次性全部加载。
+
+也可直接下载 `output/jlceda-board-design-2026-12-29.zip` 安装包（同目录附 `.sha256` 校验文件），解压后将 `jlceda-board-design/` 整个目录放入 Agent 技能目录。需要重新打包时运行 `python scripts/build_install_zip.py`，产物为可复现的确定性压缩包。
 
 建议环境：
 
@@ -97,10 +99,11 @@ python tests/case_at32f407rct7_minsys.py
 
 可复现案例档案位于 `cases/at32f407rct7_minsys/`：包含确定性 4 层合成快照、`expected/summary.json`、`SHA256SUMS` 和 `verify.py`。运行 `python cases/at32f407rct7_minsys/verify.py` 可复核 20H、几何、离线 DRC、布局评分与 RT-32/L18 提示输出；该案例明确标注为合成夹具，不替代真实工程验收。
 
-规则表与审板报告另有独立离线测试：
+规则表与审板报告另有独立离线测试；客户端版本升级后可用 `tests/run_live_smoke.py` 对本地测试工程做单会话只读真机全链路回归（含前后内容 SHA-256 零改动校验）：
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py" -v
+python tests/run_live_smoke.py <本地测试工程.eprj2或.eprj3目录>
 ```
 
 `ACCEPTANCE.md` 记录本轮目标、证据路径和待验边界；`.github/workflows/ci.yml` 会在 Ubuntu 与 Windows 上运行脚本编译检查、单元测试和 3 个离线回归案例。
@@ -146,7 +149,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 ### Highlights
 
 - **Offline-first safety workflow**: Requires `HALF_OFFLINE` mode, treats the local `.eprj2`/`.eprj3` project as the source of truth, backs up the file or entire project folder before writes, edits the original project in place, and verifies explicit saves on disk.
-- **Automated schematic workflow**: Adaptive A4/A3 pages, modular dashed partition frames, three-level connectivity, JLCPCB basic-library preference, and zero-difference netlist checks.
+- **Automated schematic & static ERC-Plus workflow**: Adaptive A4/A3 pages, modular dashed partition frames, three-level connectivity, JLCPCB basic-library preference, `export_sch_snapshot.py` read-only snapshot export, 6 graph invariants, text/body wire-collision checks, and netlist-level hardware ERC-Plus lint.
 - **Hardware design rules**: Power trees, reverse-current protection, LDO/MLCC selection, Type-C, communication interfaces, analog acquisition, relay/MOS drivers, and MCU minimum systems.
 - **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
 - **Optional multi-candidate layout review**: Borrows CuMind's four-candidate approach—key-path, channel, power/return, and space/assembly—with trial routing under identical conditions and user selection.
@@ -155,7 +158,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 - **Project structure audit**: Read-only inspection of `.eprj2` SQLite integrity, branches, and document references, plus `.eprj3` indexes, cross-document references, and `.esch2/.epcb2/.epan2` record streams.
 - **`.eprj3` offline read-only diagnostics**: Without an EDA session, `scripts/parse_eprj3_board.py` parses the `.epcb2` record stream into a non-authoritative board model with `fidelity` flags for advisory review only; `.eprj2` geometry is not parsed offline.
 - **`.eprj2`/`.eprj3` geometry export, offline DRC, and layout scoring**: Reads PCB geometry from the project through the JLCEDA API and produces a snapshot for geometry assertions, DRC-lite violation clustering, multi-layer A* rerouting, targeted edit pushes, and heuristic layout scoring.
-- **Verifiable review report**: Uses `rules/constraints.json` as the machine-readable source for review-evaluable rules and combines geometry gates, offline DRC, native DRC/Gerber evidence, layout scoring, and route-hygiene hints into JSON / standalone HTML reports with rule IDs, observed values/thresholds, evidence locations, and coverage limits.
+- **Verifiable review report**: Uses `rules/constraints.json` as the machine-readable source for review-evaluable rules and combines geometry gates (with QFN/PowerPAD thermal-via grading), offline DRC, native DRC/Gerber evidence, silkscreen-over-pad checks (PL-22), stage-aware layout scoring, and route-hygiene hints into JSON / standalone HTML reports with rule IDs, observed values/thresholds, evidence locations, and coverage limits.
 - **Companion-skill architecture**: Can compose with `easyeda-cli` and `easyeda-format`, with local fallbacks and an opt-in installer that is dry-run by default.
 - **Release closure**: Gerber, BOM, and CPL export plus an 8-item pre-production checklist.
 
@@ -175,6 +178,8 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 ```
 
 Place the cloned directory in your agent's skills directory, or instruct the agent to read `SKILL.md` directly. `SKILL.md` is the entry point; load files under `references/` on demand instead of loading everything at once.
+
+Alternatively, download the `output/jlceda-board-design-2026-12-29.zip` install archive (a `.sha256` checksum file sits next to it) and place the extracted `jlceda-board-design/` folder in your agent's skills directory. Rebuild it with `python scripts/build_install_zip.py`; the archive is deterministic and reproducible.
 
 Recommended environment:
 
@@ -224,10 +229,11 @@ The combined runner must finish with `ALL 3 TEST CASES PASSED`. In the USB case,
 
 A reproducible case archive lives in `cases/at32f407rct7_minsys/`: it contains a deterministic 4-layer synthetic snapshot, `expected/summary.json`, `SHA256SUMS`, and `verify.py`. Run `python cases/at32f407rct7_minsys/verify.py` to verify 20H, geometry, offline DRC, layout scoring, and RT-32/L18 advisory output; the case is explicitly marked synthetic and does not replace a real-project acceptance run.
 
-The constraint registry and review report also have offline unit tests:
+The constraint registry and review report also have offline unit tests; after upgrading the JLCEDA Pro client, run `tests/run_live_smoke.py` against a local test project for a single-session read-only live regression check (with pre/post SHA-256 immutability verification):
 
 ```powershell
 python -m unittest discover -s tests -p "test_*.py" -v
+python tests/run_live_smoke.py <local-project.eprj2-or-eprj3-dir>
 ```
 
 `ACCEPTANCE.md` records the goals, evidence paths, and verification boundaries for this iteration; `.github/workflows/ci.yml` runs compile checks, unit tests, and the three offline regression cases on Ubuntu and Windows.
@@ -282,6 +288,7 @@ The script opens an independent headless `HALF_OFFLINE` session, calls `getGerbe
 │   └── review-report.md                     # 只读审板报告、覆盖边界与规则表说明
 ├── tests/
 │   ├── run_cases.py                          # 运行全部 3 个离线测试案例
+│   ├── run_live_smoke.py                     # 客户端升级后单会话只读真机全链路回归冒烟
 │   ├── case_usb_ttl_232_485.py
 │   ├── case_stm32f103c8t6_minsys.py
 │   ├── case_at32f407rct7_minsys.py
@@ -291,11 +298,14 @@ The script opens an independent headless `HALF_OFFLINE` session, calls `getGerbe
 │   ├── test_export_manufacture.py            # 制造文件导出辅助函数测试
 │   └── fixtures/                             # 真实工程快照与 AT32 合成夹具
 └── scripts/
+    ├── _eda_client.py                       # 统一客户端探测、doctor 冷启动预热与整目录路径解析底座
+    ├── build_install_zip.py                 # 生成 output/ 下的可复现安装压缩包与 SHA-256
     ├── invoke_save.py
     ├── check_eprj2.py
     ├── check_eprj3.py
     ├── install_companions.py
-    ├── export_pcb_snapshot.py                # .eprj2 / .eprj3 PCB 几何快照
+    ├── export_sch_snapshot.py               # .eprj2 / .eprj3 原理图图论与文字/本体包围盒快照
+    ├── export_pcb_snapshot.py               # .eprj2 / .eprj3 PCB 几何与丝印快照
     ├── export_manufacture.py                 # Gerber / BOM / CPL 制造包导出与 manifest
     ├── probe_eda_api.js                      # 版本升级后探查字段与 DRC 规则
     ├── check_pcb_drc_ratlines.js
