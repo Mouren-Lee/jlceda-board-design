@@ -10,6 +10,7 @@
 - 外部文献/参考资料（PDF、Datasheet、厂商文档等）统一放入 `datasource/`；该目录已在 `.gitignore` 中忽略，不纳入 Git。提炼后的规则写入 `references/`，来源只写文献名称/版本，不引用本地路径。
 - 禁止直接写入 `.eprj2` 的 SQLite 数据库，也禁止绕过 EDA API 手改 `.eprj3` 工程源文件；所有工程修改必须通过 EDA API。使用 `HALF_OFFLINE`，写前备份 `.eprj2` 文件或整个 `.eprj3` 工程目录，调用 `save()` 后核验磁盘状态。
 - 提交信息使用简洁的祈使句，例如 `Add bilingual README`。PR 需说明目的、影响文件、验证结果；涉及 EDA 流程时补充版本、证据和未验证步骤。
+- 发布版本由根目录 `VERSION` 驱动，标签使用 `v<版本号>`，安装包按版本号命名（不使用日期）；GitHub Release 标题与说明必须中英双语（中文在前、English 在后），包含变更、验证结果、安装包名称与 SHA-256。
 
 ## Project Structure & Module Organization
 
@@ -47,6 +48,12 @@ Standard-library `unittest` is used; no coverage threshold is configured. Cross-
 History uses concise, imperative, sentence-case subjects such as `Add bilingual README`. Keep commits focused and avoid type prefixes.
 
 Pull requests should explain the purpose, list affected files, link related issues, and summarize validation. Include EDA-version details and screenshots or exported evidence for workflow changes; identify untested steps.
+
+## Release Guidelines
+
+- Drive the release version from `VERSION` (SemVer), tag it as `v<version>`, and name install archives by version; do not use dates in release or archive names.
+- GitHub Release titles and notes must be bilingual: Chinese first (`## 中文说明`) and English second (`## English`), covering changes/fixes, verification results, install archive name, and SHA-256.
+- Run the full offline checks and confirm GitHub Actions is green on Ubuntu and Windows before publishing a release.
 
 ## Security & Configuration Tips
 

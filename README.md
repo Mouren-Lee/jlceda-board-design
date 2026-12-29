@@ -51,6 +51,8 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 
 也可从 GitHub Releases 下载最新安装包，或直接使用仓库内的 `output/jlceda-board-design-v1.2.2.zip`（同目录附 `.sha256` 校验文件），解压后将 `jlceda-board-design/` 整个目录放入 Agent 技能目录。需要重新打包时运行 `python scripts/build_install_zip.py`（默认读取根目录 `VERSION`，也可用 `--version` 指定），产物按版本号命名，为可复现的确定性压缩包。
 
+GitHub Releases 的标题与说明采用中英双语（中文在前、English 在后），包含变更内容、验证结果、安装包名称与 SHA-256。
+
 建议环境：
 
 - 嘉立创 EDA 专业版 `V4.1.148` 基线（兼容 `V4.1.140` / `V4.1.128`，差异见 `references/api-pitfalls.md`），`HALF_OFFLINE` 半离线模式
@@ -180,6 +182,8 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 Place the cloned directory in your agent's skills directory, or instruct the agent to read `SKILL.md` directly. `SKILL.md` is the entry point; load files under `references/` on demand instead of loading everything at once.
 
 Alternatively, download the latest install archive from GitHub Releases, or use `output/jlceda-board-design-v1.2.2.zip` in the repository (a `.sha256` checksum file sits next to it), and place the extracted `jlceda-board-design/` folder in your agent's skills directory. Rebuild it with `python scripts/build_install_zip.py` (it reads `VERSION` by default, or accepts `--version`); the archive is version-named, deterministic, and reproducible.
+
+GitHub Releases use bilingual Chinese/English titles and notes (Chinese first, English second), covering changes, verification results, archive name, and SHA-256.
 
 Recommended environment:
 
