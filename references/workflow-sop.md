@@ -1,6 +1,6 @@
 # 画板工作流 SOP（命令、脚本模板与保存核验）
 
-适用：嘉立创EDA专业版 `V4.1.140`，`HALF_OFFLINE` 半离线模式，Windows + PowerShell + `lceda-pro.exe` CLI；支持 `.eprj2` 与 `.eprj3`。
+适用：嘉立创EDA专业版 `V4.1.148`（兼容 `V4.1.140` / `V4.1.128`），`HALF_OFFLINE` 半离线模式，Windows + PowerShell + `lceda-pro.exe` CLI；支持 `.eprj2` 与 `.eprj3`。
 
 ## 0. 环境与会话确认
 
@@ -15,7 +15,7 @@ python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读�
 ```
 
 - `open --path` 返回的 `value.sessionId` 是首选会话 ID，返回的 `mode` 是该会话实际生效模式；`session list` 可能为空或滞后，不要仅凭它判断会话不可用。
-- V4.1.140 的 `open` 默认 headless；确实需要可见窗口时才加 `--no-headless`。`--mode` 是 V4.1.140 新增参数，旧版本先以 `open --help` 核对。
+- V4.1.140+ 的 `open` 默认 headless；确实需要可见窗口时才加 `--no-headless`。`--mode` 是 V4.1.140 新增参数，旧版本先以 `open --help` 核对。
 - `mode switch --session <sessionId> --target half_offline` 只能切换本 CLI 打开的会话；用户从 GUI 打开的窗口会返回 `MODE_SWITCH_LOCKED`，不要尝试切换或关闭用户窗口，应改用 `open --mode half_offline` 新建 CLI 会话。
 - 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2` / `.eprj3`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
 - 写操作前先备份：`.eprj2` 用 `copy Project/.../<name>.eprj2 backup/<name>_before_<step>.eprj2`；`.eprj3` 用 `Copy-Item -Recurse <工程目录> backup/<name>_before_<step>`，**不能只备份 `.eprj3` 索引文件**。
@@ -24,7 +24,7 @@ python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读�
 - `.eprj2` 是 SQLite 工程库，`check_eprj2.py` 只校验完整性和文档结构；设计数据位于 `history_data` 的不透明载荷中，完整 PCB 几何检查请用 `.epro2` 备份或受支持的导出文件。
 - `.eprj3` 是文件夹工程：`.eprj3` JSON 索引 + `sch/`、`pcb/`、`panel/` 下的 `.esch2/.epcb2/.epan2` 记录流；`check_eprj3.py` 只读审计索引、源文件与孤儿 `POURED`。存量源文件可用 `lceda-pro format validate --lenient --file <源文件> | Out-String`（检查内层 `value.ok`，新生成文件用严格模式）复核；本 Skill 的工程修改仍统一走 EDA API + `save()`，避免与编辑器双向同步竞态。
 - 本仓库所有连接 EDA 的 Python 脚本（`export_pcb_snapshot.py`、`export_sch_snapshot.py`、`export_manufacture.py`）均已通过 `scripts/_eda_client.py` 内置 `doctor` 冷启动自动预热（40s 上限），避免冷启动耗时 >15s 触发 `SPAWN_OWNER_TIMEOUT`。
-- **从零新建空白工程与板子**（仅在新建项目时执行；V4.1.140 默认 `eprj3`，旧项目兼容可显式传 `eprj2`）：
+- **从零新建空白工程与板子**（仅在新建项目时执行；V4.1.140+ 默认 `eprj3`，旧项目兼容可显式传 `eprj2`）：
   ```js
   const projectUuid = await eda.dmt_Project.createProject("ProjName", "Proj-Friendly", undefined, undefined, "desc", undefined, "eprj3");
   await eda.dmt_Project.waitForReady().catch(() => {});
@@ -34,7 +34,7 @@ python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读�
 
 ### 0.1 启动、会话丢失与超时恢复
 
-- 正常启动优先 `lceda-pro open --path <绝对路径.eprj2|.eprj3> --mode half_offline`（V4.1.140 默认 headless；需要可见窗口才加 `--no-headless`），直接取返回值里的 `value.sessionId`；`session list` 可能不会立即出现新会话，不要只依赖它。
+- 正常启动优先 `lceda-pro open --path <绝对路径.eprj2|.eprj3> --mode half_offline`（V4.1.140+ 默认 headless；需要可见窗口才加 `--no-headless`），直接取返回值里的 `value.sessionId`；`session list` 可能不会立即出现新会话，不要只依赖它。
 - 若直接用短生命周期 `exec_command` 启动 GUI 出现 `EPIPE`/进程退出，或 `Start-Process -WindowStyle Hidden` 后命令空间不可用：用一个常驻控制台启动 EDA，等待约 12 s 后再 `open --path`。
   ```powershell
   Start-Process -FilePath 'C:\Windows\System32\cmd.exe' `
@@ -58,8 +58,10 @@ python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读�
 ## 2. 原理图分区架构与构建（必读 `references/schematic-rules.md`）
 
 0. **图幅扩容与模块化分区规划（开工第一步）**：
-   - 凡 `≥ 20` 颗器件、或含 `≥ 32` 脚主控/多排针、或 `≥ 5` 个功能模块，**必须先将图框动态升级为 `A3 (1650 × 1170)`**（代码见 `schematic-rules.md` §1），严禁硬塞在 A4 导致参数文字撞导线！
+   - 凡 `≥ 20` 颗器件、或含 `≥ 32` 脚主控/多排针、或 `≥ 5` 个功能模块，**必须先用 `DMT_Schematic.modifySchematicPageTitleBlock` 正式接口升级为 A3**（V4.1.148 实测 `1655×1170`，旧版可能为 `1650×1170`），并回读实际图框 BBox 断言通过（代码见 `schematic-rules.md` §1），严禁只改图框属性文字或硬塞在 A4 导致参数文字撞导线！
    - 按信号流划分为 2~4 行网格对齐的功能区块，用 `sch_PrimitiveRectangle.create(x, topY, w, h, 6, 0, color, null, 1, 1, 0)` 绘制**彩色圆角虚线框**（注意 `topY` 为顶部 Y，框体向下覆盖 `[topY-h, topY]`），配 `sch_PrimitiveText.create` 粗体编号模块标题，并在底部放置独立的 **`使用说明与设计备注 (Notes)` 框**。
+   - 布局前先扣除右下角标题栏矩形：宽约 `670`、高 `200`，即 `x0 = pageW - 670`；底带分区与 Notes 框不得跨过 `x0 - 25`，Notes 框推荐放在标题栏左侧（A3 可用 `x=40..950, y=25..190`）。布局后逐个断言器件/导线/文字 BBox 在所属分区内且说明框不与标题栏相交。
+   - 导出原理图快照后运行 `python scripts/check_sch_graph.py <snapshot.json> --strict-layout`；`[OUTSIDE-ZONE]`、`[OUTSIDE-PAGE]` 与 `[TITLE-BLOCK-OVERLAP]` 必须为 0。
    - **严格执行三级连线分层（严禁全图所有引脚拉 20 单位短桩贴文字飞标！）**：
      1. **同分区内部电路**：必须用正交导线直接连通（局部无标号网络在一段主导线赋 `netName` 并隐藏其 `Name` 属性文字）；
      2. **全局电源与地（`GND / +3V3 / +5V / VBUS / VDDA`）**：必须先调 `setNetFlagComponentUuid_Power / Ground` 绑定离线系统库 UUID，再调 `createNetFlag("Power" | "Ground", net, x, y, 0, false)` 放置标准电源横杠和接地符号（**严禁用 `"GND"` / `"+3V3"` 纯文本 NetLabel 代替**）；
@@ -100,7 +102,7 @@ const overlaps = await eda.sch_Drc.checkComponentOverlaps(); // 期望 []
   python scripts/export_sch_snapshot.py <工程.eprj2|.eprj3> --output tmp/sch_snapshot.json
   python scripts/check_sch_graph.py tmp/sch_snapshot.json --strict-layout
   ```
-  自动利用 V4.1.140 `sch_SourcePin.getGeometry` 提取引脚 `side` 出线方向与旋转镜像后 `body_bbox`，离线核验 6 大图论断言、文字压导线、导线穿器件本体、同连通岛重复标签及 `BOOT0/I2C/LSE/USBLC6` 硬件选型静态规则。
+  自动利用 V4.1.140/4.1.148 `sch_SourcePin.getGeometry` 提取引脚 `side` 出线方向与旋转镜像后 `body_bbox`，离线核验 6 大图论断言、文字压导线、导线穿器件本体、同连通岛重复标签及 `BOOT0/I2C/LSE/USBLC6` 硬件选型静态规则。
 - **原理图整页截图多模态视觉终检（进入 PCB 前的硬门槛）**：导出 `2000~2200 px` 宽原理图 PNG 并由 Agent 亲自目检（详见 `schematic-rules.md` §5），确认彩色虚线分区框与编号标题完整、底部有设计备注框、同区已实线直连、电源/地全部使用标准图形符号、无任何阻容参数文字压导线或图元出框。
 
 ## 4. 空白 PCB 初始化（2/4 层自适应）与从原理图同步到 PCB
@@ -121,8 +123,25 @@ if (existingOutline.length === 0) {
   await eda.pcb_PrimitivePolyline.create("", 11, outline, 8, false);
 }
 
-// 3) 强制导入原理图变更（第二个参数 force=true 必须显式传！）
-await eda.pcb_Document.importChanges(pcbUuid, true);
+// 3) 版本兼容导入原理图变更：
+//    第一个参数是原理图 UUID，不是 PCB UUID；同 Board 关联原理图可省略。
+//    V4.1.148+ 只接受 uuid；V4.1.140 及更早必须用第二个参数 force=true。
+function editorVersionAtLeast(target) {
+  const raw = String(
+    eda.sys_Environment.getEditorCurrentVersion(true) ||
+    eda.sys_Environment.getEditorCurrentVersion() || ''
+  );
+  const current = raw.split(/[^0-9]+/).filter(Boolean).slice(0, 3).map(Number);
+  const wanted = target.split('.').map(Number);
+  if (current.length < 3 || wanted.length < 3) return false;
+  for (let i = 0; i < 3; i++) {
+    if (current[i] !== wanted[i]) return current[i] > wanted[i];
+  }
+  return true;
+}
+await (editorVersionAtLeast('4.1.148')
+  ? eda.pcb_Document.importChanges()
+  : eda.pcb_Document.importChanges(undefined, true));
 await eda.pcb_Document.save();
 ```
 
@@ -233,7 +252,7 @@ const blob = await eda.dmt_EditorControl.getCurrentRenderedAreaImage(actualTab);
 | 现象 | 原因 | 处理 |
 | :--- | :--- | :--- |
 | `SESSION_NOT_FOUND` / `DOCUMENT_NOT_ACTIVE` | 重启后 session 变化或标签页未激活 | 重新 `open --path` 取返回的 `value.sessionId`（或 `session list` 校验）；操作前 `openDocument(uuid)` + `activateDocument(tab)`，原理图配 `waitForAllDocsConsistent` |
-| `MODE_SWITCH_LOCKED` | V4.1.140 只允许切换 CLI 打开的会话，用户 GUI 窗口被锁定 | 不要切用户窗口；用 `open --path ... --mode half_offline` 新建 CLI 会话，并用 `mode query --session <id>` 复核 |
+| `MODE_SWITCH_LOCKED` | V4.1.140+ 只允许切换 CLI 打开的会话，用户 GUI 窗口被锁定 | 不要切用户窗口；用 `open --path ... --mode half_offline` 新建 CLI 会话，并用 `mode query --session <id>` 复核 |
 | 对已打开页面调 `waitForDocumentReady` 卡 30s | 已就绪页不再触发 ready 事件 | 直接 `openDocument` + `activateDocument` |
 | `zoomToBoardOutline is not a function` | 挂错对象 | 用 `eda.pcb_Document.zoomToBoardOutline()`；原理图全图居中用 `dmt_EditorControl.zoomToAllPrimitives(tab)` |
 | 半离线保存后重启丢内容 | 只调了 `waitForAllDocsConsistent` 未 `save()`，或 `save()` 未落盘 | 显式 `save()` + `os.stat` 核对磁盘 `.eprj2` 或 `.eprj3` 源文件 |

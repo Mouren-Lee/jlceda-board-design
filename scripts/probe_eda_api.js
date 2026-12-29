@@ -1,6 +1,7 @@
 // 探查当前版本的 EDA API 字段与 DRC 规则配置。
 // 升级 JLCEDA Pro 后、写脚本前先运行本探针。
-// v4140Apis 额外检查 V4.1.140 新增的丝印颜色、光追材质、器件标准化和 STEP 转 OBJ 接口。
+// v4140Apis 检查 V4.1.140 引入的丝印颜色、光追材质、器件标准化和 STEP 转 OBJ 接口；
+// v4148Apis / compat 记录 V4.1.148 的版本差异，便于跨版本脚本分支。
 // 使用前替换 PCB_UUID；FOOTPRINT_UUID 留空则跳过封装几何探查。
 const PCB_UUID = 'PUT_PCB_DOC_UUID_HERE';
 const FOOTPRINT_UUID = '';
@@ -9,6 +10,35 @@ const LIBRARY_UUID = '0819f05c4eef4c71ace90d822a990e87'; // LCSC 系统库；按
 const first = arr => (arr && arr.length ? arr[0] : null);
 const hasMethod = (obj, name) => !!obj && typeof obj[name] === 'function';
 const out = {};
+
+function getEditorVersion() {
+  try {
+    return String(
+      eda.sys_Environment.getEditorCurrentVersion(true) ||
+      eda.sys_Environment.getEditorCurrentVersion() || ''
+    );
+  } catch (error) {
+    return '';
+  }
+}
+
+function editorVersionAtLeast(target, current = getEditorVersion()) {
+  const currentParts = current.split(/[^0-9]+/).filter(Boolean).slice(0, 3).map(Number);
+  const targetParts = target.split('.').map(Number);
+  if (currentParts.length < 3 || targetParts.length < 3) return false;
+  for (let i = 0; i < 3; i++) {
+    if (currentParts[i] !== targetParts[i]) return currentParts[i] > targetParts[i];
+  }
+  return true;
+}
+
+out.editorVersion = getEditorVersion();
+out.compat = {
+  importChanges: editorVersionAtLeast('4.1.148')
+    ? 'uuid-only-auto'
+    : 'force-second-arg',
+  silkColorStatePublic: editorVersionAtLeast('4.1.148'),
+};
 
 const cfgs = await eda.pcb_Drc.getAllRuleConfigurations();
 out.drcRules = (cfgs || []).map(c => ({
@@ -68,6 +98,10 @@ if (PCB_UUID && !PCB_UUID.startsWith('PUT_')) {
       .filter(name => hasMethod(eda.sys_DeviceStandardization, name)),
     stepToObj: hasMethod(eda.sys_FormatConversion, 'convertStepToObj'),
     pouredNetState: hasMethod(poured, 'getState_Net'),
+  };
+  out.v4148Apis = {
+    pcb3DPreviewAppearanceOptions: editorVersionAtLeast('4.1.148'),
+    silkColorStatePublic: editorVersionAtLeast('4.1.148'),
   };
 }
 

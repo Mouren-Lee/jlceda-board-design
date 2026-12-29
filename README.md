@@ -24,7 +24,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 - **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
 - **多方案布局评估（可选）**：借鉴 CuMind 的四方案思路，支持关键链路、通道、电源回流、空间装配四类候选，同条件试布后对比并由用户选版。
 - **可制造性检查**：DRC 分簇清零、反弹或连续两次无进展的修复熔断与回滚、飞线、等效泪滴脚本（`scripts/add_teardrops.py`）、Gerber 与快照一致性、Gerber `G36..G37` 死铜反解析、双面功能丝印和多模态截图终检。
-- **API 防护**：记录 JLCEDA Pro `V4.1.140` 基线及 `V4.1.128` 差异、接口陷阱、参数约束和保存/复检时序。
+- **API 防护**：记录 JLCEDA Pro `V4.1.148` 基线、`V4.1.140` / `V4.1.128` 兼容差异、接口陷阱、参数约束和保存/复检时序。
 - **工程结构审计**：只读检查 `.eprj2` 的 SQLite 完整性、分支和文档引用，以及 `.eprj3` 的索引、跨文档引用与 `.esch2/.epcb2/.epan2` 记录流。
 - **`.eprj3` 离线只读诊断**：无 EDA 会话时可用 `scripts/parse_eprj3_board.py` 解析 `.epcb2` 记录流，输出带 `fidelity` 标记的非权威 board model，仅用于 advisory 审板；`.eprj2` 几何不解析。
 - **`.eprj2` / `.eprj3` 几何导出、离线 DRC 与布局评分**：通过 JLCEDA API 只读导出 PCB 快照，运行几何断言、DRC-lite 违例分簇、多层 A* 重布、局部编辑推送和本地启发式布局评分。
@@ -53,7 +53,7 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 
 建议环境：
 
-- 嘉立创 EDA 专业版 `V4.1.140` 基线（上一基线 `V4.1.128`，差异见 `references/api-pitfalls.md`），`HALF_OFFLINE` 半离线模式
+- 嘉立创 EDA 专业版 `V4.1.148` 基线（兼容 `V4.1.140` / `V4.1.128`，差异见 `references/api-pitfalls.md`），`HALF_OFFLINE` 半离线模式
 - `lceda-pro.exe` CLI
 - Windows + PowerShell
 - Python 3（用于离线几何计算与校验脚本）
@@ -154,7 +154,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 - **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
 - **Optional multi-candidate layout review**: Borrows CuMind's four-candidate approach—key-path, channel, power/return, and space/assembly—with trial routing under identical conditions and user selection.
 - **Manufacturability checks**: DRC cluster cleanup, repair circuit-breaker with rollback after regression or two non-improving attempts, ratlines, equivalent teardrop script (`scripts/add_teardrops.py`), Gerber-to-snapshot consistency, Gerber `G36..G37` dead-copper analysis, dual-side functional silkscreen, and multimodal visual inspection.
-- **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.140` half-offline CLI, with `V4.1.128` deltas noted.
+- **API guardrails**: Practical constraints and failure modes for the JLCEDA Pro `V4.1.148` half-offline CLI, with `V4.1.140` / `V4.1.128` compatibility deltas noted.
 - **Project structure audit**: Read-only inspection of `.eprj2` SQLite integrity, branches, and document references, plus `.eprj3` indexes, cross-document references, and `.esch2/.epcb2/.epan2` record streams.
 - **`.eprj3` offline read-only diagnostics**: Without an EDA session, `scripts/parse_eprj3_board.py` parses the `.epcb2` record stream into a non-authoritative board model with `fidelity` flags for advisory review only; `.eprj2` geometry is not parsed offline.
 - **`.eprj2`/`.eprj3` geometry export, offline DRC, and layout scoring**: Reads PCB geometry from the project through the JLCEDA API and produces a snapshot for geometry assertions, DRC-lite violation clustering, multi-layer A* rerouting, targeted edit pushes, and heuristic layout scoring.
@@ -183,7 +183,7 @@ Alternatively, download the `output/jlceda-board-design-2026-12-29.zip` install 
 
 Recommended environment:
 
-- JLCEDA Pro `V4.1.140` baseline (previous `V4.1.128` deltas in `references/api-pitfalls.md`) in `HALF_OFFLINE` mode
+- JLCEDA Pro `V4.1.148` baseline (`V4.1.140` / `V4.1.128` compatibility deltas in `references/api-pitfalls.md`) in `HALF_OFFLINE` mode
 - `lceda-pro.exe` CLI
 - Windows + PowerShell
 - Python 3 for offline geometry and verification scripts

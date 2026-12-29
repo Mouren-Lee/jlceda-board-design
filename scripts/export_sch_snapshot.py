@@ -110,6 +110,8 @@ const rawWires = (await eda.sch_PrimitiveWire.getAll()) || [];
 const rawAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
 let rawTexts = [];
 try { rawTexts = (await eda.sch_PrimitiveText.getAll()) || []; } catch (e) {}
+let rawRects = [];
+try { rawRects = (await eda.sch_PrimitiveRectangle.getAll()) || []; } catch (e) {}
 
 const estimateTextBBox = (x, y, text, fontSize, rot, alignMode) => {
   const s = String(text || "");
@@ -141,15 +143,37 @@ const compById = new Map();
 const componentRows = [];
 const pinRows = [];
 const flagRows = [];
+let pageBBox = null;
+let pageBBoxArea = 0;
+const cleanText = value => {
+  const text = String(value ?? "").trim();
+  return text === "undefined" || text === "null" ? "" : text;
+};
 
 for (const c of comps) {
   const cid = c.getState_PrimitiveId ? c.getState_PrimitiveId() : c.primitiveId;
   const ctype = String(c.getState_ComponentType ? c.getState_ComponentType() : (c.componentType || ""));
-  const des = String(c.getState_Designator ? c.getState_Designator() : (c.designator || "")).trim();
-  const name = String(c.getState_Name ? c.getState_Name() : (c.name || "")).trim();
-  const netVal = String(c.getState_Net ? c.getState_Net() : (c.net || "")).trim();
+  const des = cleanText(c.getState_Designator ? c.getState_Designator() : (c.designator || ""));
+  const name = cleanText(c.getState_Name ? c.getState_Name() : (c.name || ""));
+  const netVal = cleanText(c.getState_Net ? c.getState_Net() : (c.net || ""));
   const cx = Number(c.getState_X ? c.getState_X() : (c.x ?? 0));
   const cy = Number(c.getState_Y ? c.getState_Y() : (c.y ?? 0));
+
+  // Capture the drawing frame before skipping non-designator symbols.
+  // The frame is the largest no-designator, no-net symbol on the page.
+  if (!des && !netVal) {
+    try {
+      const frameBBox = await eda.sch_Primitive.getPrimitivesBBox([cid]);
+      if (frameBBox && typeof frameBBox.minX === "number") {
+        const candidate = [frameBBox.minX, frameBBox.minY, frameBBox.maxX, frameBBox.maxY];
+        const area = (candidate[2] - candidate[0]) * (candidate[3] - candidate[1]);
+        if (area > pageBBoxArea) {
+          pageBBox = candidate;
+          pageBBoxArea = area;
+        }
+      }
+    } catch (e) {}
+  }
 
   // NetFlag (Power / Ground symbol)
   if (/netflag/i.test(ctype) || (!des && netVal)) {
@@ -312,11 +336,33 @@ for (const t of rawTexts) {
   });
 }
 
+const zoneRows = [];
+for (const r of rawRects) {
+  const rid = r.getState_PrimitiveId ? r.getState_PrimitiveId() : r.primitiveId;
+  const rx = Number(r.getState_TopLeftX ? r.getState_TopLeftX() : (r.x ?? 0));
+  const rTopY = Number(r.getState_TopLeftY ? r.getState_TopLeftY() : (r.y ?? 0));
+  const rw = Number(r.getState_Width ? r.getState_Width() : (r.width ?? 0));
+  const rh = Number(r.getState_Height ? r.getState_Height() : (r.height ?? 0));
+  const lineType = Number(r.getState_LineType ? r.getState_LineType() : (r.lineType ?? 0));
+  if (lineType !== 1 || rw < 50 || rh < 30) continue;
+  zoneRows.push({
+    id: rid,
+    bbox: [rx, rTopY - rh, rx + rw, rTopY],
+    line_type: lineType,
+    color: r.getState_Color ? r.getState_Color() : (r.color ?? null),
+    fill_color: r.getState_FillColor ? r.getState_FillColor() : (r.fillColor ?? null),
+  });
+}
+
 return {
   sheet: {
     schematic_name: targetSch.name,
     page_name: targetPage.name,
     page_uuid: targetPage.uuid,
+    page_bbox: pageBBox,
+    title_block_bbox: pageBBox
+      ? [pageBBox[2] - 670, pageBBox[1], pageBBox[2], pageBBox[1] + 200]
+      : null,
   },
   components: componentRows,
   pins: pinRows,
@@ -324,6 +370,7 @@ return {
   flags: flagRows,
   labels: labelRows,
   texts: textRows,
+  zones: zoneRows,
 };
 """
 
@@ -594,10 +641,11 @@ def export_sch_snapshot(
         "flags": data.get("flags", []),
         "labels": data.get("labels", []),
         "texts": data.get("texts", []),
+        "zones": data.get("zones", []),
     }
     snapshot["counts"] = {
         key: len(snapshot[key])
-        for key in ("components", "pins", "wires", "flags", "labels", "texts")
+        for key in ("components", "pins", "wires", "flags", "labels", "texts", "zones")
     }
     return snapshot
 

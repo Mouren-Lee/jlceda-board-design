@@ -40,7 +40,7 @@ There is no build system or package manager. Run checks from the repository root
 
 ## Testing Guidelines
 
-Standard-library `unittest` is used; no coverage threshold is configured. Cross-check modified thresholds, API signatures, and commands against related references, and confirm referenced files exist. Verify EDA procedures against the documented `V4.1.140` and `HALF_OFFLINE` baseline, or label unverified steps explicitly.
+Standard-library `unittest` is used; no coverage threshold is configured. Cross-check modified thresholds, API signatures, and commands against related references, and confirm referenced files exist. Verify EDA procedures against the documented `V4.1.148` baseline (with `V4.1.140` / `V4.1.128` compatibility) and `HALF_OFFLINE`, or label unverified steps explicitly.
 
 ## Commit & Pull Request Guidelines
 

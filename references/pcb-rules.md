@@ -158,7 +158,7 @@
 ## 6. 泪滴（Teardrop）：三条路径按版本与场景择一执行
 
 1. **路径 A（未来版本开放官方原生泪滴 API 时 —— 首选）**：
-   - `V4.1.140`（V4.1.128 同样）暂未开放原生泪滴创建 API（仅 `getGerberFile` 图层枚举含 `"TearDrop"` 导出开关）；
+   - `V4.1.148`、`V4.1.140` 与 `V4.1.128` 均暂未开放原生泪滴创建 API（仅 `getGerberFile` 图层枚举含 `"TearDrop"` 导出开关）；
    - 若升级客户端后通过 `scripts/probe_eda_api.js`（`nativeTeardropApis` 字段）或 `lceda-pro doc api` 核实官方已提供可用的原生泪滴生成/移除 API，**直接调用官方原生 API（圆弧、仅圆形焊盘/过孔、开启 DRC 避让），不再使用下方 `Fill` 兜底脚本**。
 2. **路径 B（当前无原生 API 版本的全自动 CLI 流程 —— `scripts/add_teardrops.py`）**：
    - **原理**：筛选圆形过孔与圆形通孔焊盘，对接入圆心的同网络外层走线按「焊盘圆 + 走线端截面」凸包生成同网络实心 `pcb_PrimitiveFill`（直线切线泪滴，在导出 Gerber RS-274X 中与原生泪滴同为 `%LPD*% G36..G37` 实心铜皮，制版物理等效；自动跳过全部矩形/长圆贴片焊盘防立碑）。

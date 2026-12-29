@@ -17,6 +17,13 @@ Expected JSON schema (pins and wires are required):
   "labels": [
     {"net": "UART_TX", "x": 300, "y": 200}
   ],
+  "sheet": {
+    "page_bbox": [0, 0, 1655, 1170],
+    "title_block_bbox": [985, 0, 1655, 200]
+  },
+  "zones": [
+    {"id": "zone1", "bbox": [25, 800, 595, 1130]}
+  ],
   "exempt_cross_nets": [["+3V3", "GND"]]
 }
 
@@ -24,6 +31,12 @@ Note:
 - JLCEDA Pro requires same-net T-junctions to split the long wire into segments
   sharing an exact endpoint; an unsplit T-junction fails here with
   [UNSPLIT-T-JUNCTION] rather than being treated as connected.
+- When ``sheet.page_bbox`` / ``sheet.title_block_bbox`` are present (the live
+  snapshot exporter adds them), strict layout mode also rejects components,
+  texts, or wires outside the page or overlapping the title block.
+- When ``zones`` are present, every component with a body BBox must be fully
+  contained in at least one dashed zone rectangle; otherwise strict layout mode
+  reports ``[OUTSIDE-ZONE]``.
 """
 import argparse
 import json
@@ -100,7 +113,7 @@ def validate_schema(data):
         errs.append("[SCHEMA] missing required top-level key 'wires'")
     elif not isinstance(data["wires"], list):
         errs.append("[SCHEMA] 'wires' must be a list")
-    for opt in ("flags", "labels", "exempt_cross_nets", "components", "texts"):
+    for opt in ("flags", "labels", "exempt_cross_nets", "components", "texts", "zones"):
         if opt in data and not isinstance(data[opt], list):
             errs.append(f"[SCHEMA] optional key '{opt}' must be a list")
     return errs
@@ -145,6 +158,47 @@ def _seg_intersects_aabb(seg, bbox, inset=0.0):
                 if r < t1:
                     t1 = r
     return t0 <= t1
+
+
+def _valid_bbox(value):
+    if not isinstance(value, (list, tuple)) or len(value) < 4:
+        return False
+    try:
+        xmin, ymin, xmax, ymax = (float(value[i]) for i in range(4))
+    except (TypeError, ValueError):
+        return False
+    return xmax > xmin and ymax > ymin
+
+
+def _bbox_intersects(a, b):
+    if not _valid_bbox(a) or not _valid_bbox(b):
+        return False
+    return not (
+        float(a[2]) <= float(b[0])
+        or float(b[2]) <= float(a[0])
+        or float(a[3]) <= float(b[1])
+        or float(b[3]) <= float(a[1])
+    )
+
+
+def _bbox_inside(inner, outer, tol=1.0):
+    if not _valid_bbox(inner) or not _valid_bbox(outer):
+        return True
+    return (
+        float(inner[0]) >= float(outer[0]) - tol
+        and float(inner[1]) >= float(outer[1]) - tol
+        and float(inner[2]) <= float(outer[2]) + tol
+        and float(inner[3]) <= float(outer[3]) + tol
+    )
+
+
+def _point_inside_bbox(x, y, bbox, tol=1.0):
+    if not _valid_bbox(bbox):
+        return True
+    return (
+        float(bbox[0]) - tol <= float(x) <= float(bbox[2]) + tol
+        and float(bbox[1]) - tol <= float(y) <= float(bbox[3]) + tol
+    )
 
 
 def _pin_designator(pin):
@@ -442,6 +496,79 @@ def check_schematic(data, allow_cross=False, strict_layout=False):
             own_pin_pts_by_des[pdes].add(quant(p["x"], p["y"]))
 
     layout_issues = []
+    sheet = data.get("sheet") if isinstance(data.get("sheet"), dict) else {}
+    page_bbox = sheet.get("page_bbox")
+    title_block_bbox = sheet.get("title_block_bbox")
+    zones = data.get("zones") if isinstance(data.get("zones"), list) else []
+    zone_bboxes = [
+        z.get("bbox") for z in zones
+        if isinstance(z, dict) and _valid_bbox(z.get("bbox"))
+    ]
+
+    if zone_bboxes:
+        for comp in components:
+            if not isinstance(comp, dict) or not _valid_bbox(comp.get("body_bbox")):
+                continue
+            bb = comp["body_bbox"]
+            if not any(_bbox_inside(bb, zb) for zb in zone_bboxes):
+                layout_issues.append(
+                    f"[OUTSIDE-ZONE] component {comp.get('designator') or comp.get('id') or '?'} "
+                    f"bbox={bb} is not fully inside any dashed zone"
+                )
+
+    if _valid_bbox(page_bbox):
+        for comp in components:
+            if not isinstance(comp, dict) or not _valid_bbox(comp.get("body_bbox")):
+                continue
+            bb = comp["body_bbox"]
+            if not _bbox_inside(bb, page_bbox):
+                layout_issues.append(
+                    f"[OUTSIDE-PAGE] component {comp.get('designator') or comp.get('id') or '?'} "
+                    f"bbox={bb} outside page_bbox={page_bbox}"
+                )
+        for tidx, txt in enumerate(texts):
+            if not isinstance(txt, dict) or not _valid_bbox(txt.get("bbox")):
+                continue
+            bb = txt["bbox"]
+            if not _bbox_inside(bb, page_bbox):
+                layout_issues.append(
+                    f"[OUTSIDE-PAGE] text#{tidx}({str(txt.get('text') or '').strip()!r}) "
+                    f"bbox={bb} outside page_bbox={page_bbox}"
+                )
+        for idx, w in enumerate(wires):
+            endpoints = [(w["x1"], w["y1"]), (w["x2"], w["y2"])]
+            if any(not _point_inside_bbox(x, y, page_bbox) for x, y in endpoints):
+                layout_issues.append(
+                    f"[OUTSIDE-PAGE] wire#{idx}(net={w.get('net')}) "
+                    f"endpoints={endpoints} outside page_bbox={page_bbox}"
+                )
+
+    if _valid_bbox(title_block_bbox):
+        for comp in components:
+            if not isinstance(comp, dict) or not _valid_bbox(comp.get("body_bbox")):
+                continue
+            bb = comp["body_bbox"]
+            if _bbox_intersects(bb, title_block_bbox):
+                layout_issues.append(
+                    f"[TITLE-BLOCK-OVERLAP] component {comp.get('designator') or comp.get('id') or '?'} "
+                    f"bbox={bb} overlaps title_block_bbox={title_block_bbox}"
+                )
+        for tidx, txt in enumerate(texts):
+            if not isinstance(txt, dict) or not _valid_bbox(txt.get("bbox")):
+                continue
+            bb = txt["bbox"]
+            if _bbox_intersects(bb, title_block_bbox):
+                layout_issues.append(
+                    f"[TITLE-BLOCK-OVERLAP] text#{tidx}({str(txt.get('text') or '').strip()!r}) "
+                    f"bbox={bb} overlaps title_block_bbox={title_block_bbox}"
+                )
+        for idx, w in enumerate(wires):
+            if _seg_intersects_aabb(w, title_block_bbox, inset=0.0):
+                layout_issues.append(
+                    f"[TITLE-BLOCK-OVERLAP] wire#{idx}(net={w.get('net')}) "
+                    f"crosses title_block_bbox={title_block_bbox}"
+                )
+
     for comp in components:
         if not isinstance(comp, dict):
             continue

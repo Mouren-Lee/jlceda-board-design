@@ -1,7 +1,7 @@
 # 嘉立创 EDA 专业版（JLCEDA Pro）硬件与 PCB 自动化设计 Skill 知识库总成
 
-- **文档版本**：V1.3（2026-12-28 V4.1.140 基线更新）
-- **实测软件基线**：嘉立创 EDA 专业版 `V4.1.140`（`HALF_OFFLINE` 半离线模式）+ `lceda-pro.exe` CLI + Windows 平台
+- **文档版本**：V1.4（2026-12-29 V4.1.148 基线更新）
+- **实测软件基线**：嘉立创 EDA 专业版 `V4.1.148`（`HALF_OFFLINE` 半离线模式）+ `lceda-pro.exe` CLI + Windows 平台；兼容 `V4.1.140` 与 `V4.1.128`
 - **提炼来源**：`USB_TTL_232_485` 四层三合一串口工具板（45 × 32 mm，58 器件 / 38 网络）与 `STM32F103C8T6_MinSys` 最小系统核心板（27 × 53 mm，V1~V3 原理图与四层 PCB 深度审查复盘）全过程提炼的**硬件电路选型隐患、电容直流偏压与 ESR 机理、流经式 TVS 原理图表达、四层 PCB 几何/电磁/DFM/盘中孔防坑铁律、泪滴处理策略及 JLCEDA Pro API 实战避坑经验**。
 - **用途**：可直接喂给用于开发 **“嘉立创 EDA 自动画原理图与 PCB Skill”** 的 Agent 作为核心领域规则、工作流 SOP 与 API 护栏知识库。
 - **归档说明**：本文为历史总成，不纳入 Agent 默认路由；若与 `references/` 冲突，以 `references/` 为准。过孔尺寸统一按“外径/孔径”阅读。
@@ -17,7 +17,7 @@
 5. [纯 135° 走线算法、真差分阻抗与四层电源/地平面拓扑](#第五章纯-135-走线算法真差分阻抗与四层电源地平面拓扑)
 6. [死铜孤岛治理（Gerber G36 反解析）与泪滴（Teardrop）专项策略](#第六章死铜孤岛治理gerber-g36-反解析与泪滴teardrop专项策略)
 7. [双面功能丝印防遮挡规范与多模态截图视觉终检](#第七章双面功能丝印防遮挡规范与多模态截图视觉终检)
-8. [JLCEDA Pro V4.1.140 API 踩坑速查总表与投板出厂 CheckList](#第八章jlceda-pro-v41140-api-踩坑速查总表与投板出厂-checklist)
+8. [JLCEDA Pro V4.1.148 API 踩坑速查总表与投板出厂 CheckList](#第八章jlceda-pro-v41148-api-踩坑速查总表与投板出厂-checklist)
 
 ---
 
@@ -106,8 +106,9 @@
 ### 3.0 模块化分区版面架构与“三级连线”强制铁律（防止 Agent 偷懒画成满屏短桩飞标！）
 > **真实反面案例警示**：若只给 Agent 提供底层连线 API 而不强制规定原理图版面架构，模型（尤其轻量/Flash 模型）极易偷懒把整张图所有器件硬塞在默认 A4 页内，给全部一两百个引脚各拉一根 `20` 单位孤立短桩贴上 `"GND"` / `"+3V3"` 文字标签——既无功能分区框，也无任何真实电路连线与电源/地符号，还会导致阻容参数文字（`10uF / 5.1kΩ`）压在下方导线上。
 
-1. **图幅自动升幅阈值（`≥ 20` 颗器件强制扩 A3 `1650 × 1170`）**：
-   - 凡总器件数 `≥ 20` 颗、或含 `≥ 32` 脚 MCU、或含双排引出排针、或功能区块 `≥ 5` 个，开工第一步必须动态查找当前页无 `designator` 的图框图元，将其子属性 `Size = "A3"`、`Page Size = "A3"`、`Width = "1650"`、`Height = "1170"` 逐个 `modify` + `waitForAllDocsConsistent` + `save()`（右下角标题栏占 `x: 980..1650, y: 0..200`）。
+1. **图幅自动升幅阈值（`≥ 20` 颗器件强制扩 A3）**：
+   - 凡总器件数 `≥ 20` 颗、或含 `≥ 32` 脚 MCU、或含双排引出排针、或功能区块 `≥ 5` 个，开工第一步必须用 `DMT_Schematic.modifySchematicPageTitleBlock(undefined, { Size: { showTitle: false, showValue: false, value: "A3" } })` 正式接口改图幅，并回读实际图框 BBox 断言（V4.1.148 实测 `1655×1170`，旧版可能为 `1650×1170`）；禁止只改图框属性文字。
+   - 右下角标题栏宽约 `670`、高 `200`，先按 `titleBlock.x0 = pageW - 670` 扣除标题栏，再划分功能区；Notes 框放在标题栏左侧，底带分区不得跨过 `x0 - 25`，避免说明区域与标题栏重叠。
 2. **彩色圆角虚线功能分区框 + 编号粗体标题 + 底部设计备注框（必画）**：
    - 按信号流（左→右、上→下：输入与 ESD → 电源滤波与稳压 → 主控核心 → 时钟/复位/通信外设 → 状态指示灯/引出排针 + **底部独立的 `使用说明与设计备注 (Notes)` 框**）划分为 2~4 行对齐区块；
    - 分区框调用 `eda.sch_PrimitiveRectangle.create(x, topY, w, h, 6, 0, color, null, 1, 1 /* 虚线 */, 0)` —— **注意 `topY` 是矩形顶部左上角 Y，框体向下覆盖 `[topY - h, topY]`**，框内四周留 `≥ 25~35` 单位内边距；
@@ -178,7 +179,7 @@
    - **电源树空间顺向紧邻（严禁输入口与 LDO 南北颠倒）**：`USB/DC 输入口 → 保险丝/防倒灌管 → 输入滤波 → LDO/Buck` 必须在板同端顺向紧邻布置，严禁把 `USB1` 放在板顶而把 `AMS1117` 放到 35 mm 外的板底，导致 `+5V` 以 `16 mil` 细线跨全板绕行 `90 mm+`！
 
 ### 4.1 强制导入变更与焊盘尺寸/通孔判定三大高危陷阱
-1. **同步网表必传 `force = true`**：调用 `await eda.pcb_Document.importChanges(pcbUuid, true)`（省略第二个参数会静默不导入变更！）。
+1. **同步网表按版本调用**：第一个参数是原理图 UUID，不是 PCB UUID；同 Board 关联原理图可省略。V4.1.140 及更早必须调用 `await eda.pcb_Document.importChanges(undefined, true)`（省略第二个参数会进入交互确认或静默不导入）；V4.1.148 已移除 `force` 并始终自动全量导入，应调用 `await eda.pcb_Document.importChanges()`。跨版本脚本先读 `eda.sys_Environment.getEditorCurrentVersion(true)` 判断是否 `>= 4.1.148` 再分支。
 2. **`pcb_PrimitivePad.getAll()` 三大核心陷阱（不处理必短路！）**：
    - **无 `.component` 字段**：通过 `pad.parentPrimitiveId` 或 `String(pad.primitiveId).startsWith(comp.primitiveId)` 映射父器件；
    - **严禁用 `bool(pad.hole)` 判通孔**：`SOT-89` 等顶层贴片散热大焊盘（`layer: 1`）带残留默认 `hole` 字段，**判断真实通孔的唯一准则是 `pad.layer === 12`（Multi-Layer）**；
@@ -279,7 +280,7 @@
    - **标准闭环**：补孔 → `rebuildAllCopperRegions()` → 导出 Gerber 复扫 → 对背面被意外唤醒的微小夹缝补加 `NO_POURS` 框 → 再重铺复扫，两次迭代即可确保四层 **0 孤岛且 0 单孔碎铜**。
 
 ### 6.3 泪滴（Teardrop）API 现状核查、GUI 标准参数与 Skill 闭环规范
-- **官方 API 核查结论**：嘉立创 EDA 专业版 `V4.1.140` 内置 API schema（`pro-api/0.3.112.ad720ead`）共 **745 个 `$defs` 类型**（含 `PCB_Document`、`PCB_Dfm`、`PCB_Primitive*`、`SYS_Tool`），**目前官方仍未向扩展/CLI Agent 开放原生“一键添加/删除泪滴”接口**（仅在 `getGerberFile` 的导出图层对象枚举中存在 `"TearDrop"` 导出开关）。
+- **官方 API 核查结论**：嘉立创 EDA 专业版 `V4.1.148` 内置 API schema（`pro-api/0.3.117.5bee4478`）仍为 **745 个 `$defs` 类型**（含 `PCB_Document`、`PCB_Dfm`、`PCB_Primitive*`、`SYS_Tool`），**目前官方仍未向扩展/CLI Agent 开放原生“一键添加/删除泪滴”接口**（仅在 `getGerberFile` 的导出图层对象枚举中存在 `"TearDrop"` 导出开关）。
 - **前置铁律（弹窗红字限制）**：嘉立创泪滴引擎明确约束 **“线条（Polyline 图形线）不会生成泪滴，必须用导线（Track）绘制”**。因此自动化脚本绘制所有铜层走线时，**必须调用 `eda.pcb_PrimitiveLine.create`（导线 Track），严禁用 `pcb_PrimitivePolyline.create` 代替铜层信号/电源走线**，否则后续无法生成原生泪滴！
 
 #### 1. 嘉立创 EDA 专业版【工具 → 泪滴】弹窗标准勾选参数（实测最佳配置）
@@ -312,7 +313,7 @@
 
 #### 3. 纯代码无人工介入的等效泪滴合成方案（仅作无原生 API 版本的临时兜底）
 - **切换铁律**：一旦后续嘉立创 EDA 版本开放原生泪滴生成/移除 API，**必须立即改调官方原生 API，严禁继续使用 `pcb_PrimitiveFill` 脚本替代**（原生泪滴跟随导线动态移动且为真圆弧，优于静态 `Fill` 块）。
-- **无原生 API 时的兜底原理**：在 `V4.1.140` 全自动无人值守场景下，通过 `scripts/add_teardrops.py` 调用 `eda.pcb_PrimitiveFill.create` 对圆形过孔与圆形通孔焊盘生成同网络实心外公切线凸包多边形（跳过全部矩形贴片焊盘防立碑），在导出 Gerber RS-274X 中均编译为 `%LPD*% G36...G37` 正极性实心铜皮，与原生泪滴制版物理等效且受 DRC 实时监管（注：静态 `Fill` 不随改线自动移动，调整走线前须先执行 `remove` 回退）。
+- **无原生 API 时的兜底原理**：在 `V4.1.140` / `V4.1.148` 全自动无人值守场景下，通过 `scripts/add_teardrops.py` 调用 `eda.pcb_PrimitiveFill.create` 对圆形过孔与圆形通孔焊盘生成同网络实心外公切线凸包多边形（跳过全部矩形贴片焊盘防立碑），在导出 Gerber RS-274X 中均编译为 `%LPD*% G36...G37` 正极性实心铜皮，与原生泪滴制版物理等效且受 DRC 实时监管（注：静态 `Fill` 不随改线自动移动，调整走线前须先执行 `remove` 回退）。
 
 ---
 
@@ -334,9 +335,9 @@
 
 ---
 
-## 第八章：JLCEDA Pro V4.1.140 API 踩坑速查总表与投板出厂 CheckList
+## 第八章：JLCEDA Pro V4.1.148 API 踩坑速查总表与投板出厂 CheckList
 
-### 8.1 JLCEDA Pro `V4.1.140` 自动化开发 22 项核心避坑速查表
+### 8.1 JLCEDA Pro `V4.1.148` 自动化开发 22 项核心避坑速查表
 
 | # | 模块 | 错误/危险写法 | 踩坑后果 | 已验证的标准正确写法 |
 | :-: | :--- | :--- | :--- | :--- |
@@ -353,7 +354,7 @@
 | 10 | 删标签 | `sch_PrimitiveAttribute.delete(labelId)` | 源码恒 `return false`，删不掉 | 删除其父导线 `sch_PrimitiveWire.delete(wireId)` 时标签自动销毁 |
 | 11 | 左向标签 | 给左侧 `NetLabel` 设 `rotation: 180` | 文字整个上下颠倒 | 设 `rotation: 0, alignMode: 9`（向右默认 `alignMode: 3`） |
 | 12 | 读网表 | 调 `sch_Netlist.getNetlist()` 或读 `Protel2` 网表 | 返回空串或读到严重滞后的旧缓存 | `save()` 后在**新一次 `invoke`** 调 `sch_ManufactureData.getNetlistFile("x", "JLCEDA")` 解 JSON |
-| 13 | 转 PCB / 建板框 | 空白 PCB 未建 4 层/板框就布线；用 `Line.create` 画板框层(`11`)；`importChanges(pcbUuid)` 漏传 `true` | 新建 PCB 默认仅 2 层且无板框；`Line.create` 不支持板框层；默认 `force=false` 静默不导入变更 | 先 `pcb_Layer.setTheNumberOfCopperLayers(4)` 设 4 层正片（注：`getAllLayers()` 需过滤 `layerStatus===1`）；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**板内 Y 全为负值 `[-H, 0]`**）；再 `importChanges(pcbUuid, true)` |
+| 13 | 转 PCB / 建板框 | 空白 PCB 未建 4 层/板框就布线；用 `Line.create` 画板框层(`11`)；把 PCB UUID 传给 `importChanges`；对 V4.1.140 漏传 `force=true`，或在 V4.1.148 继续依赖 `force` | 新建 PCB 默认仅 2 层且无板框；`Line.create` 不支持板框层；`importChanges` 首参是原理图 UUID 而非 PCB UUID；V4.1.140 默认 `force=false`，V4.1.148 已移除 `force` 并始终自动全量导入 | 先 `pcb_Layer.setTheNumberOfCopperLayers(4)` 设 4 层正片（注：`getAllLayers()` 需过滤 `layerStatus===1`）；板框用 `pcb_PrimitivePolyline.create('', 11, createPolygon(['R',0,0,W,H,0,R]), 8, false)`（**板内 Y 全为负值 `[-H, 0]`**）；再按版本调用 `importChanges()`（4.1.148+）或 `importChanges(undefined, true)`（4.1.140 及更早） |
 | 14 | 判通孔 / 焊盘尺寸 | 用 `bool(pad.hole)` 判通孔；读 `pad.component`；**直接把 `pad.pad[1]` 当圆形通孔宽度** | `SOT-89` 顶层大焊盘带残留 `hole` 被误判双面通孔；`pad.component` 为 `undefined`；**排针圆通孔 `pad.pad` 常返回 `["ELLIPSE", 1.7, 66.9]`（`1.7` 是枚举码），不修正会被布线直接横穿焊盘短路！** | **唯一通孔判据：`pad.layer === 12`**；父器件用 `String(pad.primitiveId).startsWith(comp.primitiveId)` 匹配；**通孔必加修正 `if (w0 < 10 && pad.layer === 12) w0 = h0 = Math.max(w0, h0, 63)`**；贴片 `rot%180≈90` 宽高对调；落位 `save()` 后重新 `getAll()` 回读世界坐标 |
 | 15 | 多边形 | `pcb_MathPolygon.createPolygon` 传点对数组或末尾加 `'Z'` | 返回 `undefined` | 一维命令数组：`[x0, y0, 'L', x1, y1, ..., x0, y0]`（首尾重合不加 `'Z'`）或 `['R', x, y, w, h, rot, r]` |
 | 16 | 切 DRC | `overwriteCurrentRuleConfiguration(multiCfg)` 传外层对象 | 四层规则未生效；且重启软件后规则自动退回双层板 | 必须传内层 **`.config`**：`overwriteCurrentRuleConfiguration(multiCfg.config)`，且每次会话跑 DRC 前重设 |

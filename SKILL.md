@@ -16,13 +16,13 @@ description: >-
 
 本 skill 面向**通用中低速嵌入式硬件系统**（工作主频/边沿速率在常规 FR-4 范畴，即**不含 DDR 高速内存、千兆以太网/HDMI/PCIe GHz 级 SerDes 及精密射频阻抗匹配网络**的绝大多数嵌入式单板）：
 - **覆盖板型**：MCU/SoC 控制主板与核心板（STM32 / GD32 / AT32 / CH32V / ESP32-C3/S3 / RP2040 / MSPM0 / 51 等）、无线物联网节点、通信协议转换器（USB / UART / RS-485 / RS-232 / CAN）、多路传感器与精密 ADC 采集板、12V/24V 工业控制与继电器/电机/电磁阀/LED 功率驱动板、单节锂电池充放电便携设备、按键/编码器/OLED/FPC 显示扩展板及纯模拟/电源模块板（含无 MCU 板卡）。
-- **软件基线**：当前基线为 **嘉立创EDA专业版 V4.1.140 `HALF_OFFLINE` 半离线模式 + `lceda-pro.exe` CLI**；上一基线 V4.1.128 与当前版本的 API/CLI 差异见 `references/api-pitfalls.md`。其他版本以客户端 `--help` / `doc` 输出为准。
+- **软件基线**：当前基线为 **嘉立创EDA专业版 V4.1.148 `HALF_OFFLINE` 半离线模式 + `lceda-pro.exe` CLI**；兼容基线为 V4.1.140 与 V4.1.128，版本差异与兼容写法见 `references/api-pitfalls.md`。其他版本以客户端 `--help` / `doc` 输出为准。
 
 与 `easyeda-cli` 的分工：**若当前环境已安装 `easyeda-cli` skill，CLI 命令/API 签名/文件格式可优先查阅；否则直接通过 `lceda-pro --help`、`lceda-pro doc api ...` 渐进查询（切勿整命名空间 dump）**；本 skill 负责"该怎么画、先做什么后做什么、哪些坑绝对不能再踩"。
 
 ## 核心原则（每个阶段都适用）
 
-1. **半离线 + 显式落盘**：开工前用 `lceda-pro open --path <工程> --mode half_offline` 建立 CLI 会话，并确认 `lceda-pro mode query --session <sessionId>` 返回 `HALF_OFFLINE`（V4.1.140 的 mode 为会话级，不能只看全局 `mode query`），以本地 `.eprj2` 或 `.eprj3` 工程为唯一事实源。`.eprj2` 是 SQLite 3 数据库，`.eprj3` 是 `.eprj3` 索引 + `sch/`、`pcb/`、`panel/` 源文件；只读核查可直接读取，**本 Skill 的工程修改统一走 EDA API**，避免直接写库或与编辑器双向同步产生竞态。
+1. **半离线 + 显式落盘**：开工前用 `lceda-pro open --path <工程> --mode half_offline` 建立 CLI 会话，并确认 `lceda-pro mode query --session <sessionId>` 返回 `HALF_OFFLINE`（V4.1.140 起 mode 为会话级，不能只看全局 `mode query`），以本地 `.eprj2` 或 `.eprj3` 工程为唯一事实源。`.eprj2` 是 SQLite 3 数据库，`.eprj3` 是 `.eprj3` 索引 + `sch/`、`pcb/`、`panel/` 源文件；只读核查可直接读取，**本 Skill 的工程修改统一走 EDA API**，避免直接写库或与编辑器双向同步产生竞态。
 2. **先备份，再原地写入**：任何写操作前在文件系统级备份整个 `.eprj2` 文件或 `.eprj3` 工程目录（不能只复制 `.eprj3` 索引文件），**随后直接在原工程上修改，不默认创建 `_work` 工作副本**（仅当用户明确要求保留原工程不动时才使用副本）；写入后显式 `await eda.sch_Document.save()` / `pcb_Document.save()`，并用 `os.stat` 核对磁盘 `.eprj2` 或 `.eprj3` 源文件的 `st_mtime`/`st_size` 已更新、`getSplitScreenTree()` 中所有页面 `isUnSaved === 0`。
 3. **离线求解 → 断言全 0 → 一次性注入**：不要边调 API 边试错挪器件。先用一次 `invoke` 导出画布快照，Python 离线做布局/布线/几何断言（错误计数严格为 0），把结果 JSON 内嵌进临时 `.js` 文件顶部再批量创建，最后 `save()`。同一次 `invoke` 刚大批改完立刻查 DRC/网表可能读到未刷新缓存，**复检要放在下一次独立 `invoke`**。
 4. **不盲信软件自带能力**：自动布线不可用（禁用 `autoRouting`/`startAutoRouting`）；原生 DRC **不查同网盘中孔（Via-in-Pad）、90° 直角/45° 锐角及丝印重叠**，必须配合 `check_pcb_geom.py` 与渲染图目检；`preserveSilos: false` 不清理单孔悬挂铜须，必须反解析导出 Gerber 的 `G36..G37` 核验。
@@ -38,7 +38,7 @@ description: >-
 | 1 | 需求、板型与层数冻结 | 明确供电树、**2 层 vs 4 层叠层**、板框尺寸目标、单面经济 SMT vs 双面贴装/手焊、固定结构件与安规隔离要求并获用户确认 | `references/workflow-sop.md` §1 & `references/pcb-rules.md` §0 |
 | 2 | 原理图分区与构建 | A4/A3 自适应升幅；彩色虚线功能分区框+编号标题+设计备注框；三级连线（同区直连+全局电源/地符号+跨区标号，左→右顺向流）；立创基础库优先；NC 显式标记 | `references/schematic-rules.md` & `references/hardware-rules.md` |
 | 3 | 原理图选型、网表与视觉终检 | 硬件选型铁律复核 0 隐患（严禁带病旧网表进 PCB）；离线 6 大图论断言全 0；新 invoke 导出 JSON 网表 0 差异；`sch_Drc.check`=`[]`；PNG 8 项多模态目检通过 | `references/schematic-rules.md` §4–§5、`references/hardware-rules.md` & `scripts/check_sch_graph.py` |
-| 4 | PCB 初始化与模块化布局 | 设 2/4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）+ `importChanges(...,true)`；**继承原理图分区做 `Rooms + Anchor-Satellite` 布局**（单面优先、电源树顺向紧邻、晶振与负载电容同在 `L1`、接口贴边一字链、隔离/热环路/天线净空就位）；`fullBBox` 碰撞=0、`score_pcb_layout.py` 无异面晶振与飞散卫星；回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1.1、`references/emc-dfm-rules.md` §1–§4 & `references/workflow-sop.md` §4.1 |
+| 4 | PCB 初始化与模块化布局 | 设 2/4 层正片 + `layer=11` `Polyline` 板框（负 Y `[-H,0]`）+ 版本兼容 `importChanges`（4.1.148+ 单参数；4.1.140 及更早传 `force=true`）；**继承原理图分区做 `Rooms + Anchor-Satellite` 布局**（单面优先、电源树顺向紧邻、晶振与负载电容同在 `L1`、接口贴边一字链、隔离/热环路/天线净空就位）；`fullBBox` 碰撞=0、`score_pcb_layout.py` 无异面晶振与飞散卫星；回读焊盘实测坐标 | `references/pcb-rules.md` §0–§1.1、`references/emc-dfm-rules.md` §1–§4 & `references/workflow-sop.md` §4.1 |
 | 5 | 布线与关键网络处理 | 功率线按电流加宽（1A ≥ 35~40 mil）；`0.5mm` 细间距 6~7 mil 正交直出扇出；常规过孔 `24/12`（紧凑 `20/12`，免费孔径 `≥ 0.30 mm`、严禁无塞孔盘中孔）；晶振 `L1` 0 过孔短连、差分同层紧耦合+`NO_POURS`；走线用 `pcb_PrimitiveLine.create`；飞线 0 | `references/pcb-rules.md` §2–§3、`references/emc-dfm-rules.md` §5–§8 & `scripts/pcb_multilayer_router.py` |
 | 6 | 铺铜/参考面/缝合 | 4 层外层内缩 `16 mil`、内电层 `L15/L16` 独立内缩 `32~40 mil`（`20H`），`L15` 完整地 + `L16` 不交电源面（禁止大批信号切碎 `L16`）；2 层底层 `≥75%` 连续地+跨线地桥；局部 GND 铜皮 `≥ 2` 颗地过孔；关键信号 0 跨分割 | `references/pcb-rules.md` §3–§5 & `references/emc-dfm-rules.md` §1 |
 | 7 | 原生 DRC 与几何双门禁 | 按层数切对应 DRC 规则后 `checkDetailed` `totalCount=0`、`ratlines=0`（异网铜距以原生 DRC 为准）；且 `check_pcb_geom.py --clearance 6.0` `total_errors=0`（0 直角/0 锐角/0 歪线/0 盘中孔/孔径与 20H 达标） | `references/workflow-sop.md` §7、`scripts/check_pcb_geom.py` & `references/pcb-drc-cleanup-playbook.md` |
@@ -63,26 +63,26 @@ description: >-
 ## 伴生 Skill 接入原则
 
 - **本 Skill 是领域层**：负责硬件工作流、规则、门禁和交付证据；官方 Skill（`easyeda-cli`、`easyeda-format`、`easyeda-api`、`extension-dev`）是可选底层工具，不存在时回退至本地 `lceda-pro` CLI 与本仓库脚本独立运行，详见 `docs/companion-skills.md`。
-- 官方 `easyeda-api` v2.x 不再包含旧 WebSocket Bridge；V4.1.140 客户端已原生内置 `lceda-pro --mcp stdio|http` MCP 服务（扩展侧实时网关亦可用官方 `run-api-gateway`）；官方 Skill 与客户端冲突时以 `lceda-pro --help` / `doc` 为准。
+- 官方 `easyeda-api` v2.x 不再包含旧 WebSocket Bridge；V4.1.140+ 客户端已原生内置 `lceda-pro --mcp stdio|http` MCP 服务（扩展侧实时网关亦可用官方 `run-api-gateway`）；官方 Skill 与客户端冲突时以 `lceda-pro --help` / `doc` 为准。
 
 ## 快速护栏（最容易出事的 18 条）
 
-- **原理图版面铁律**：`≥ 20` 颗器件（或含 `≥ 32` 脚主控/多排针）先扩 **A3 (`1650×1170`)**；必画**彩色虚线分区框 + 编号标题 + 备注框**；严格执行**三级连线（同区绿线直连 + 绑定离线 UUID 的 `Power/Ground` 符号 + 仅跨区信号用 `NetLabel`）**，严禁全图短桩贴文字飞标。
-- **原理图 API 协同**：V4.1.140 下先等待 `dmt_Project.waitForReady()` 后，`sch_SourcePin.getGeometry`（~17 ms 一次拿齐引脚出线边 `side` 与旋转镜像后 `bodyBBox`）与 `sch_SourceDocument.waitForPersistReady` 可安全只读/屏障调用；画布图元批量创建继续推荐已充分验证的 `sch_Primitive*`（勿在工程未 `waitForReady` 前抢调 `sch_Source*`）。
+- **原理图版面铁律**：`≥ 20` 颗器件（或含 `≥ 32` 脚主控/多排针）必须用 `DMT_Schematic.modifySchematicPageTitleBlock` 正式接口扩为 **A3**（V4.1.148 实测 `1655×1170`，旧版可能为 `1650×1170`），并回读图框 BBox 断言；**先扣除右下角标题栏（约 `670×200`）再划分功能区**，Notes 框放标题栏左侧，器件/导线/文字必须留在所属分区内；必画**彩色虚线分区框 + 编号标题 + 备注框**；严格执行**三级连线（同区绿线直连 + 绑定离线 UUID 的 `Power/Ground` 符号 + 仅跨区信号用 `NetLabel`）**，严禁全图短桩贴文字飞标。
+- **原理图 API 协同**：V4.1.140/4.1.148 下先等待 `dmt_Project.waitForReady()` 后，`sch_SourcePin.getGeometry`（~17 ms 一次拿齐引脚出线边 `side` 与旋转镜像后 `bodyBBox`）与 `sch_SourceDocument.waitForPersistReady` 可安全只读/屏障调用；画布图元批量创建继续推荐已充分验证的 `sch_Primitive*`（勿在工程未 `waitForReady` 前抢调 `sch_Source*`）。
 - `lib_Device.search` 必传分页参数；`sch_PrimitiveComponent.create` 必传 32 位云端 UUID，且第 7/8 参数 `addIntoBom=true, addIntoPcb=true` 必传。
 - `sch_PrimitivePin.modify` 标 NC 必带原坐标 `{ x, y, noConnected: true }`，否则引脚 Y 坐标被取反。
 - `sch_PrimitiveWire.create` 传扁平 `[x1,y1,x2,y2]`，端点对齐 5 栅格；删父导线会连带删其 `NetLabel`（`sch_PrimitiveAttribute.delete` 无效）。
 - 移动已有器件保留原 `mirror` 值；连线前用 `getAllPinsByPrimitiveId` 硬校验引脚坐标。
 - 网表唯一可信来源：`save()` 后在新 `invoke` 调 `sch_ManufactureData.getNetlistFile("x","JLCEDA")`；`sch_Netlist.getNetlist()` 已废弃。
-- `pcb_Document.importChanges(pcbUuid, true)` 必须显式 `force=true`。
+- **`importChanges` 版本差异**：V4.1.140 及更早的 `HALF_OFFLINE` 自动化必须传 `force=true`；V4.1.148 已移除 `force` 且始终自动全量导入。跨版本脚本先用 `eda.sys_Environment.getEditorCurrentVersion(true)` 判断是否 `>= 4.1.148`，再分支调用。
 - 真实通孔唯一判据 `pad.layer === 12`（勿用 `bool(pad.hole)`）；圆形通孔必加 `if (w0 < 10 && layer === 12) w0 = h0 = Math.max(w0, h0, 63)` 修正 `1.7` 枚举假宽度；非正交旋转焊盘（如 `45°` 菱形主控）须转局部旋转坐标系求距；父器件用 `primitiveId.startsWith(comp.primitiveId)` 归属。
 - 多边形 `pcb_MathPolygon.createPolygon` 用一维闭合命令数组 `[x0,y0,'L',x1,y1,...,x0,y0]`（不加 `'Z'`）。
 - DRC 规则不持久化：每次会话按实际层数（4 层 `Multiple Layers Board` / 2 层双层规则）调 `overwriteCurrentRuleConfiguration(targetCfg.config)`（传内层 `.config`）。
 - `getRatlines` 返回分页对象 `{items,total}`，传 `{limit:500}` 读 `.items`。
 - 截图/导出：PCB 用 `openDocument` 返回的 `actualTab` 调 `getCurrentRenderedAreaImage`（禁用 `pcb.getPngFile`）；制造文件用 JS `file.arrayBuffer()` 转 Base64 回传写盘（禁用 `sys_FileSystem.saveFile`）。
 - **删除/重建竞态**：批量 `delete()` 后等 `600~800 ms` 并 `getAll()` 确认目标已消失再 `create`，防止 LCEDA 自动合并新旧同网线段。
-- **V4.1.140 CLI 与 PowerShell 注意事项**：`open` 默认 headless（加 `--no-headless` 才显示窗口），支持 `open --mode half_offline` 与会话级 `mode query --session <id>`；PowerShell 裸调 `lceda-pro.exe` 无法捕获 stdout，**必须通过管道 `| Out-String` 或本仓库 Python 脚本（内置 `doctor` 冷启动预热，避免 15s `SPAWN_OWNER_TIMEOUT`）调用**。
-- **图元层级**：`PCB_PrimitiveLine` / `PCB_PrimitiveArc` 仅用于铜层；板框、丝印等非铜层几何使用 `PCB_PrimitivePolyline` 或其他对应图元（V4.1.140 的类型定义已收窄为铜层）。
+- **V4.1.140+ CLI 与 PowerShell 注意事项**：`open` 默认 headless（加 `--no-headless` 才显示窗口），支持 `open --mode half_offline` 与会话级 `mode query --session <id>`；PowerShell 裸调 `lceda-pro.exe` 无法捕获 stdout，**必须通过管道 `| Out-String` 或本仓库 Python 脚本（内置 `doctor` 冷启动预热，避免 15s `SPAWN_OWNER_TIMEOUT`）调用**。
+- **图元层级**：`PCB_PrimitiveLine` / `PCB_PrimitiveArc` 仅用于铜层；板框、丝印等非铜层几何使用 `PCB_PrimitivePolyline` 或其他对应图元（V4.1.140 起类型定义已收窄为铜层，4.1.148 继续有效）。
 - **`.eprj3` 兼容**：`.eprj3` 是文件夹工程，用 `open --path <...eprj3>`；只读审计用 `scripts/check_eprj3.py`，原理图/PCB 快照用 `scripts/export_sch_snapshot.py` / `scripts/export_pcb_snapshot.py`（均支持工程目录或索引文件）；`drc_guard.py` 与 `add_teardrops.py` 无论传目录还是 `.eprj3` 索引均自动整目录备份；存量源文件用 `lceda-pro format validate --lenient --file ...` 复核 `value.ok`。
 - **过孔与盘中孔分级红线**：统一按 `外径/孔径` 书写，免费标准孔 **`24/12 mil (0.6/0.3 mm)`**（紧凑 `20/12 mil`，孔径 `≥ 0.30 mm ≈ 11.8 mil`、环宽差 `≥ 0.20 mm ≈ 7.8 mil`）；**严禁普通贴片引脚无塞孔盘中孔（同网/异网过孔外缘距普通 SMD 焊盘边缘必须 `≥ 8.0 mil`）**；仅 QFN/PowerPAD 底部大型中心散热焊盘（短边 `≥ 80 mil`）内完全内含的同网导热小孔豁免 P0 阻断并归入 `GEO-05B-THERMAL-EP-VIA` 提示复核；API `Via.create(net, x, y, hole, dia)` 孔径在前、外径在后。
 

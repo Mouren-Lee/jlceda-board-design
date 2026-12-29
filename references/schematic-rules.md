@@ -8,25 +8,48 @@
 
 1. **图幅强制升级阈值**：
    - 仅当总器件数 `< 20` 颗且功能分区 `≤ 4` 个时，允许使用默认 `A4 (1170 × 825)`；
-   - **凡总器件数 `≥ 20` 颗、或包含 `≥ 32` 引脚 MCU/主控、或包含双排多脚引出排针、或功能模块 `≥ 5` 个，开工第一步必须先将图幅升级为 `A3 (1650 × 1170)`**（A3 右下角标题栏占 `x: 980..1650, y: 0..200`，其余区域留足分区内边距）。
-2. **动态查找图框并升级为 A3 的标准代码（禁止硬编码属性 ID）**：
+   - **凡总器件数 `≥ 20` 颗、或包含 `≥ 32` 引脚 MCU/主控、或包含双排多脚引出排针、或功能模块 `≥ 5` 个，开工第一步必须先将图幅升级为 `A3`**。V4.1.148 正式接口实测 A3 图框为 **`1655 × 1170`**，旧版/旧工程可能为 `1650 × 1170`；布局一律以回读的实际图框 BBox 为准，不要只信属性文字。
+2. **用正式页面属性接口升幅，并回读实际图框 BBox 硬断言**：
 
 ```js
-// 动态定位当前页图框符号（无 designator 的 Drawing-Symbol 图框图元）并扩容为 A3 (1650 x 1170)
-const allComps = await eda.sch_PrimitiveComponent.getAll();
-const allAttrs = await eda.sch_PrimitiveAttribute.getAll();
-const sheetAttrMap = { "Size": "A3", "Page Size": "A3", "Width": "1650", "Height": "1170" };
-for (const a of allAttrs) {
-  if (sheetAttrMap[a.key]) {
-    const parent = allComps.find(c => c.primitiveId === a.parentPrimitiveId);
-    if (!parent || !parent.designator) {
-      await eda.sch_PrimitiveAttribute.modify(a.primitiveId, { value: sheetAttrMap[a.key] });
-      await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 10000 });
-    }
-  }
+// 1) 打开并激活目标原理图图页；页面尺寸只能通过正式接口修改
+const pages = await eda.dmt_Schematic.getAllSchematicPagesInfo();
+if (!pages || !pages.length) throw new Error("no schematic page");
+const targetPage = pages[0]; // 多页工程按目标页 UUID/名称替换
+const tab = await eda.dmt_EditorControl.openDocument(targetPage.uuid);
+if (!tab || !(await eda.dmt_EditorControl.waitForDocumentReady(tab, 45000))) {
+  throw new Error("schematic page not ready");
 }
-await eda.sch_Document.save();
+await eda.dmt_EditorControl.activateDocument(tab);
+await eda.dmt_Project.waitForReady();
+
+// 2) Size 是写入专用键；不要改图框的 Size/Page Size/Width/Height 文本属性
+await eda.dmt_Schematic.modifySchematicPageTitleBlock(undefined, {
+  Size: { showTitle: false, showValue: false, value: "A3" },
+});
+await eda.dmt_Project.waitForReady();
+await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 });
+
+// 3) 硬断言实际图框已扩容；仅改属性文字会在这里被抓出来
+const comps = await eda.sch_PrimitiveComponent.getAll();
+const sheet = comps.find(c => !c.designator && !c.name && c.x === 0 && c.y === 0);
+if (!sheet) throw new Error("drawing frame symbol not found");
+const bbox = await eda.sch_Primitive.getPrimitivesBBox([sheet.primitiveId]);
+const pageW = bbox.maxX - bbox.minX;
+const pageH = bbox.maxY - bbox.minY;
+if (pageW < 1650 || pageH < 1170) {
+  throw new Error(`A3 upgrade failed: ${pageW} × ${pageH}`);
+}
+const titleBlock = { x0: pageW - 670, x1: pageW, y0: 0, y1: 200 };
 ```
+
+3. **先扣标题栏，再划分功能区（防止器件越界和说明框压标题栏）**：
+   - 标题栏固定在右下角，宽约 `670`、高 `200`：`titleBlock = { x0: pageW - 670, x1: pageW, y0: 0, y1: 200 }`。A3 `1655×1170` 时为 `x=985..1655`，A4 `1170×825` 时为 `x=500..1170`。
+   - 所有与底带 `y < 225` 相交的分区框必须满足 `x + w <= titleBlock.x0 - 25`；只有位于标题栏上方 `y >= 225` 的分区才可使用整页宽度。
+   - “使用说明与设计备注 (Notes)”框放在标题栏左侧，A3 推荐 `x=40, y=25, w=910, h=165`（右缘 `950`，与标题栏 `985` 留 `35` 间隙）；A4 按 `w = titleBlock.x0 - 40 - 35` 计算，不得跨过 `titleBlock.x0`。
+   - 先按“页面 BBox − 标题栏 − 25 单位边距”得到可用区域，再在可用区域内切分功能区；不得先按 `1650×1170` 画满整页再事后挪框。
+   - 布局完成后必须逐个计算器件/导线/文字的 BBox，断言它们位于所属分区框内且距边 `25~35` 单位，并断言说明框与标题栏矩形不相交；不满足就停止，不得进入连线或导出阶段。
+   - `scripts/export_sch_snapshot.py` 会记录 `sheet.page_bbox`、`sheet.title_block_bbox` 与所有虚线分区矩形 `zones`；`python scripts/check_sch_graph.py <snapshot.json> --strict-layout` 会自动把 `[OUTSIDE-ZONE]`、`[OUTSIDE-PAGE]`、`[TITLE-BLOCK-OVERLAP]` 升级为硬错误，必须为 0 后才能进入网表/PCB 阶段。
 
 ---
 

@@ -210,6 +210,55 @@ class TestToolSmoke(unittest.TestCase):
             strict_proc = run_script("check_sch_graph.py", plan_path, "--json", "--strict-layout")
             self.assertEqual(strict_proc.returncode, 1)
 
+    def test_check_sch_graph_page_and_title_block_bounds(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            plan_path = Path(temp_dir) / "sch_page_bounds.json"
+            plan = {
+                "sheet": {
+                    "page_bbox": [0, 0, 1655, 1170],
+                    "title_block_bbox": [985, 0, 1655, 200],
+                },
+                "zones": [
+                    {"id": "zone1", "bbox": [0, 0, 500, 500]},
+                ],
+                "components": [
+                    {"designator": "U1", "body_bbox": [100, 100, 200, 200]},
+                    {"designator": "U2", "body_bbox": [1600, 100, 1700, 220]},
+                ],
+                "pins": [
+                    {"id": "U1.1", "net": "SIG", "x": 100, "y": 100, "nc": False},
+                    {"id": "U2.1", "net": "SIG", "x": 200, "y": 100, "nc": False},
+                ],
+                "wires": [
+                    {"net": "SIG", "x1": 100, "y1": 100, "x2": 200, "y2": 100}
+                ],
+                "flags": [],
+                "labels": [],
+                "texts": [
+                    {
+                        "id": "notes",
+                        "kind": "note_text",
+                        "text": "Notes",
+                        "bbox": [1000, 50, 1100, 100],
+                    }
+                ],
+            }
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            process = run_script("check_sch_graph.py", plan_path, "--json")
+            self.assertEqual(process.returncode, 0, process.stderr or process.stdout)
+            report = json.loads(process.stdout)
+            self.assertTrue(report["passed"])
+            self.assertGreaterEqual(report["summary"]["layout_collisions"], 4)
+            joined = "\n".join(report["layout_issues"])
+            self.assertIn("[OUTSIDE-ZONE]", joined)
+            self.assertIn("[OUTSIDE-PAGE]", joined)
+            self.assertIn("[TITLE-BLOCK-OVERLAP]", joined)
+
+            strict_proc = run_script(
+                "check_sch_graph.py", plan_path, "--json", "--strict-layout"
+            )
+            self.assertEqual(strict_proc.returncode, 1)
+
     def test_check_eprj3_detects_dangling_poured(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "DanglingPour.eprj3"
