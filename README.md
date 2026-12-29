@@ -49,7 +49,7 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 
 将克隆后的目录放入你的 Agent 技能目录，或让 Agent 直接读取本仓库的 `SKILL.md`。`SKILL.md` 是入口，`references/` 中的文档应按当前任务按需读取，不要一次性全部加载。
 
-也可从 GitHub Releases 下载最新安装包，或直接使用仓库内的 `output/jlceda-board-design-v1.2.1.zip`（同目录附 `.sha256` 校验文件），解压后将 `jlceda-board-design/` 整个目录放入 Agent 技能目录。需要重新打包时运行 `python scripts/build_install_zip.py`（默认读取根目录 `VERSION`，也可用 `--version` 指定），产物按版本号命名，为可复现的确定性压缩包。
+也可从 GitHub Releases 下载最新安装包，或直接使用仓库内的 `output/jlceda-board-design-v1.2.2.zip`（同目录附 `.sha256` 校验文件），解压后将 `jlceda-board-design/` 整个目录放入 Agent 技能目录。需要重新打包时运行 `python scripts/build_install_zip.py`（默认读取根目录 `VERSION`，也可用 `--version` 指定），产物按版本号命名，为可复现的确定性压缩包。
 
 建议环境：
 
@@ -179,7 +179,7 @@ git clone https://github.com/Mouren-Lee/jlceda-board-design.git
 
 Place the cloned directory in your agent's skills directory, or instruct the agent to read `SKILL.md` directly. `SKILL.md` is the entry point; load files under `references/` on demand instead of loading everything at once.
 
-Alternatively, download the latest install archive from GitHub Releases, or use `output/jlceda-board-design-v1.2.1.zip` in the repository (a `.sha256` checksum file sits next to it), and place the extracted `jlceda-board-design/` folder in your agent's skills directory. Rebuild it with `python scripts/build_install_zip.py` (it reads `VERSION` by default, or accepts `--version`); the archive is version-named, deterministic, and reproducible.
+Alternatively, download the latest install archive from GitHub Releases, or use `output/jlceda-board-design-v1.2.2.zip` in the repository (a `.sha256` checksum file sits next to it), and place the extracted `jlceda-board-design/` folder in your agent's skills directory. Rebuild it with `python scripts/build_install_zip.py` (it reads `VERSION` by default, or accepts `--version`); the archive is version-named, deterministic, and reproducible.
 
 Recommended environment:
 

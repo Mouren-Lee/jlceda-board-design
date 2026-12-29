@@ -10,7 +10,7 @@
 | A4 | 单文件交互式 HTML 报告 | `scripts/render_pcb_review_html.py`、`scripts/pcb_review.py`、`tests/test_pcb_review.py` | 检查生成 HTML 包含内联 SVG、图层开关、缩放/拖拽脚本、问题定位按钮，且不依赖外部脚本或样式 | 通过 |
 | A5 | 未知状态不冒充通过 | `scripts/pcb_review.py`、`rules/constraints.json`、`cases`/`fixtures` | 无内层铺铜的 STM32 快照返回 `pour_20h_status=not_observable`；含内层铺铜的 AT32 夹具返回 `verified` 并实际执行 20H 检查 | 通过 |
 | A6 | 离线回归和单元测试可持续运行 | `tests/run_cases.py`、`tests/test_pcb_review.py` | 本机运行 `python tests/run_cases.py` 与 `python -m unittest discover -s tests -p "test_*.py" -v` | 通过 |
-| A7 | GitHub Actions 在 Ubuntu 与 Windows 上自动复跑 | `.github/workflows/ci.yml` | push/PR 后查看 CI 结果；本机只能验证命令可运行，不能代替远端执行 | 待验 |
+| A7 | GitHub Actions 在 Ubuntu 与 Windows 上自动复跑 | `.github/workflows/ci.yml` | push/PR 后查看 CI 结果；已核对 Ubuntu 与 Windows 双平台均通过 | 通过 |
 | A8 | EDA 原生 DRC 结果接入与真实工程复测 | `scripts/pcb_review.py`、`scripts/check_pcb_drc_ratlines.js`、`tests/test_pcb_review.py` | 独立 headless 会话执行原生 DRC；用 `--native-drc` 接入报告。当前真实工程实测 `drcTotal=105`、`ratTotal=84`，报告正确判为 `blocked` | 通过 |
 | A9 | Gerber 一致性与 G36 死铜机检 | `scripts/check_gerber_consistency.py`、`scripts/check_gerber_g36.py`、`scripts/pcb_review.py`、`tests/test_gerber_gate.py` | `python -m unittest tests.test_gerber_gate -v`；覆盖板框、铜层文件、过孔钻孔、可选位号身份、G36 孤岛、长圆焊盘精确几何与 `--gerber` 报告接入 | 通过 |
 | A10 | 真实工程 Gerber/BOM/CPL 导出与制造包一致性 | `scripts/export_manufacture.py`、`tests/test_export_manufacture.py`、`scripts/check_gerber_consistency.py`、`scripts/pcb_review.py` | 对带铺铜备份工程运行 `python scripts/export_manufacture.py <工程.eprj2> --output-dir <dir>`；导出 Gerber 189,735 B / BOM 4,066 B / CPL 18,486 B，`--gerber --expect-teardrops` 报告 `GER-01-CONSISTENCY=pass`（板框 27×53 mm、118 过孔、4 铜层、43/43 位号一致）。该备份板仍因 G36 19 项与 20H 2 项被 `blocked`，最终放行未通过 | 通过 |
@@ -22,6 +22,7 @@
 | A16 | `.eprj3` 文件夹工程只读审计实测 | `scripts/check_eprj3.py`、`Test_Project/STM32F103C8T6_MinSys_eprj3` | 对文件夹工程运行 `python scripts/check_eprj3.py <project> --json`；核对通过状态、0 errors / 0 warnings 与目录内文件哈希不变 | 通过 |
 | A17 | `.eprj3` 目录/索引只读快照导出 | `scripts/export_pcb_snapshot.py`、`scripts/export_manufacture.py`、`tests/test_tool_smoke.py` | 对 `.eprj3` 目录与索引文件分别导出快照；核对目录解析、53 器件 / 217 焊盘 / 361 走线 / 61 过孔 / 62 网络与审板结果一致，且工程内容哈希不变 | 通过 |
 | A18 | `.eprj3` 记录流只读解析器（审板用 board model） | `scripts/parse_eprj3_board.py`、`tests/test_eprj3_parser.py`、`scripts/pcb_review.py` | `python -m unittest tests.test_eprj3_parser -v`；真实工程对照 API 快照，核对器件/焊盘/走线/过孔/板框与 advisory 指标；验证 `fidelity.authoritative=false` 与 `delivery_status=review_required` 保护 | 通过 |
+| A19 | 跨平台案例校验和与 CI 双平台通过 | `.gitattributes`、`cases/at32f407rct7_minsys/`、`tests/fixtures/build_synthetic_fixtures.py` | 统一案例 JSON 与 `SHA256SUMS` 为 LF；运行 `python cases/at32f407rct7_minsys/verify.py` 及 GitHub Actions Ubuntu/Windows 双平台验证 | 通过 |
 
 ## 当前已知边界
 
