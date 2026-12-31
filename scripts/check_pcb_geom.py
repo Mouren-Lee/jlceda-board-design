@@ -50,6 +50,7 @@ TJUNC_TOL_MIL = float(get_threshold("t_junction_tolerance_mil", 0.15))
 POUR_20H_MIN_MIL = float(get_threshold("pour_20h_pullback_min_mil", 31.4))
 VIA_DRILL_MIN_MIL = float(get_threshold("via_drill_min_mil", 11.8))
 VIA_ANNULAR_DIFF_MIN_MIL = float(get_threshold("via_annular_ring_min_mil", 7.8))
+HOLE_TO_HOLE_MIN_MIL = float(get_threshold("hole_to_hole_min_mil", 11.8))
 VIA_SMD_MIN_MIL = float(get_threshold("via_smd_edge_min_mil", 8.0))
 THERMAL_EP_MIN_DIM_MIL = float(get_threshold("thermal_ep_min_dim_mil", 80.0))
 THERMAL_EP_MAX_DRILL_MIL = float(get_threshold("thermal_ep_max_drill_mil", 13.5))
@@ -89,6 +90,35 @@ def normalize_pad(raw):
         w0, h0 = float(raw["w"]), float(raw["h"])
     elif "width" in raw and "height" in raw:
         w0, h0 = float(raw["width"]), float(raw["height"])
+    elif (
+        raw_shape == "POLYGON"
+        and isinstance(raw.get("pad"), list)
+        and len(raw["pad"]) >= 2
+        and isinstance(raw["pad"][1], list)
+    ):
+        # JLCEDA POLYGON pad stores world-space vertex commands e.g. ["POLYGON", [x0, y0, "L", x1, y1, ...]]
+        coords = raw["pad"][1]
+        xs, ys = [], []
+        i = 0
+        while i < len(coords):
+            item = coords[i]
+            if isinstance(item, str):
+                i += 1
+                continue
+            if i + 1 < len(coords) and isinstance(item, (int, float)) and isinstance(coords[i + 1], (int, float)):
+                xs.append(float(item))
+                ys.append(float(coords[i + 1]))
+                i += 2
+            else:
+                i += 1
+        if xs and ys:
+            x = (min(xs) + max(xs)) * 0.5
+            y = (min(ys) + max(ys)) * 0.5
+            w0 = max(max(xs) - min(xs), 1.0)
+            h0 = max(max(ys) - min(ys), 1.0)
+            rot = 0.0
+        else:
+            w0, h0 = 24.0, 24.0
     elif isinstance(raw.get("pad"), list) and len(raw["pad"]) >= 3:
         w0, h0 = float(raw["pad"][1]), float(raw["pad"][2])
     else:
@@ -121,6 +151,16 @@ def normalize_pad(raw):
         aabb_hw = abs(cos_r) * (w0 / 2.0) + abs(sin_r) * (h0 / 2.0)
         aabb_hh = abs(sin_r) * (w0 / 2.0) + abs(cos_r) * (h0 / 2.0)
 
+    hole_dia = 0.0
+    raw_hole = raw.get("hole")
+    if isinstance(raw_hole, list) and len(raw_hole) >= 2:
+        try:
+            hole_dia = float(raw_hole[1])
+        except (TypeError, ValueError):
+            hole_dia = 0.0
+    elif isinstance(raw_hole, (int, float)):
+        hole_dia = float(raw_hole)
+
     return {
         "id": raw.get("id", raw.get("primitiveId", "")),
         "net": raw.get("net", ""),
@@ -137,6 +177,7 @@ def normalize_pad(raw):
         "aabb_hw": aabb_hw,
         "aabb_hh": aabb_hh,
         "is_th": layer == TH_LAYER,
+        "hole_dia": hole_dia,
     }
 
 
@@ -649,6 +690,7 @@ def check_pcb_geometry(
     via_annular_min=VIA_ANNULAR_DIFF_MIN_MIL,
     thermal_ep_min_dim=THERMAL_EP_MIN_DIM_MIL,
     thermal_ep_max_drill=THERMAL_EP_MAX_DRILL_MIL,
+    hole_to_hole_min=HOLE_TO_HOLE_MIN_MIL,
 ):
     schema_errors = validate_schema(data)
     if schema_errors:
@@ -668,6 +710,8 @@ def check_pcb_geometry(
                 "via_drill_violations": 0,
                 "min_via_drill_mil": None,
                 "via_annular_violations": 0,
+                "hole_to_hole_violations": 0,
+                "min_hole_to_hole_mil": None,
                 "clearance_violations": 0,
                 "pour_20h_violations": 0,
                 "total_errors": len(schema_errors),
@@ -877,18 +921,43 @@ def check_pcb_geometry(
                         f"[CLR-TRK-VIA] L{layer} track#{idx}({t['net']}) vs via#{vi}({v['net']}) gap={gap:.2f} mil"
                     )
 
+    hole_to_hole_errors = []
+    min_hole_to_hole_observed = float("inf")
     for i in range(len(vias)):
         v1 = vias[i]
+        d1 = v1["drill"]
         for j in range(i + 1, len(vias)):
             v2 = vias[j]
+            d2 = v2["drill"]
+            center_dist = math.hypot(v1["x"] - v2["x"], v1["y"] - v2["y"])
+            if hole_to_hole_min > 0.0 and d1 is not None and d2 is not None:
+                drill_gap = center_dist - (d1 + d2) * 0.5
+                if drill_gap < min_hole_to_hole_observed:
+                    min_hole_to_hole_observed = drill_gap
+                if drill_gap < hole_to_hole_min - 1e-3:
+                    hole_to_hole_errors.append(
+                        f"[HOLE-TO-HOLE] via#{i}({v1['net']})@({v1['x']},{v1['y']}) vs "
+                        f"via#{j}({v2['net']})@({v2['x']},{v2['y']}) drill_gap={drill_gap:.2f} mil < "
+                        f"{hole_to_hole_min:.1f} mil (0.30mm)"
+                    )
             if v1["net"] == v2["net"]:
                 continue
-            gap = math.hypot(v1["x"] - v2["x"], v1["y"] - v2["y"]) - v1["r"] - v2["r"]
+            gap = center_dist - v1["r"] - v2["r"]
             if gap < min_clearance - 1e-3:
                 clearance_errors.append(
                     f"[CLR-VIA-VIA] via#{i}({v1['net']}) vs via#{j}({v2['net']}) gap={gap:.2f} mil"
                 )
         for p in pads:
+            if hole_to_hole_min > 0.0 and d1 is not None and p["is_th"] and p["hole_dia"] > 0.0:
+                drill_gap = math.hypot(v1["x"] - p["x"], v1["y"] - p["y"]) - (d1 + p["hole_dia"]) * 0.5
+                if drill_gap < min_hole_to_hole_observed:
+                    min_hole_to_hole_observed = drill_gap
+                if drill_gap < hole_to_hole_min - 1e-3:
+                    hole_to_hole_errors.append(
+                        f"[HOLE-TO-HOLE] via#{i}({v1['net']})@({v1['x']},{v1['y']}) vs "
+                        f"TH pad {p['id']}({p['net']}) drill_gap={drill_gap:.2f} mil < "
+                        f"{hole_to_hole_min:.1f} mil (0.30mm)"
+                    )
             if v1["net"] == p["net"]:
                 continue
             gap = dist_point_to_pad(v1["x"], v1["y"], p) - v1["r"]
@@ -941,6 +1010,7 @@ def check_pcb_geometry(
         + via_smd_errors
         + via_drill_errors
         + via_annular_errors
+        + hole_to_hole_errors
         + clearance_errors
         + pour_errors
     )
@@ -961,6 +1031,8 @@ def check_pcb_geometry(
             "via_drill_violations": len(via_drill_errors),
             "min_via_drill_mil": None if min_via_drill_observed == float("inf") else round(min_via_drill_observed, 2),
             "via_annular_violations": len(via_annular_errors),
+            "hole_to_hole_violations": len(hole_to_hole_errors),
+            "min_hole_to_hole_mil": None if min_hole_to_hole_observed == float("inf") else round(min_hole_to_hole_observed, 2),
             "clearance_violations": len(clearance_errors),
             "pour_20h_violations": len(pour_errors),
             "total_errors": len(all_errors),
@@ -971,11 +1043,12 @@ def check_pcb_geometry(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Check PCB geometry, via-in-pad, drill/annular size, and 20H pullback rules.")
+    parser = argparse.ArgumentParser(description="Check PCB geometry, via-in-pad, drill/annular/hole-to-hole size, and 20H pullback rules.")
     parser.add_argument("input_json", help="Path to PCB geometry JSON (mil)")
     parser.add_argument("--via-smd-min", type=float, default=VIA_SMD_MIN_MIL, help="Min via-to-SMD edge distance in mil (default: 8.0)")
     parser.add_argument("--via-drill-min", type=float, default=VIA_DRILL_MIN_MIL, help="Min via drill diameter in mil (default: 11.8 ≈ 0.30mm; 0 disables)")
     parser.add_argument("--via-annular-min", type=float, default=VIA_ANNULAR_DIFF_MIN_MIL, help="Min via (outer - drill) in mil (default: 7.8 ≈ 0.20mm; 0 disables)")
+    parser.add_argument("--hole-to-hole-min", type=float, default=HOLE_TO_HOLE_MIN_MIL, help="Min hole-to-hole drill edge distance in mil, same-net included (default: 11.8 ≈ 0.30mm; 0 disables)")
     parser.add_argument("--pour-20h-min", type=float, default=POUR_20H_MIN_MIL, help="Min inner-layer (L15+) pour pullback in mil (default: 31.4 ≈ 0.80mm)")
     parser.add_argument("--clearance", type=float, default=PLANNING_CLEARANCE_MIL, help="Min foreign-net copper clearance in mil (default: 6.5)")
     parser.add_argument("--json", action="store_true", help="Print JSON output")
@@ -991,6 +1064,7 @@ def main():
         pour_20h_min=args.pour_20h_min,
         via_drill_min=args.via_drill_min,
         via_annular_min=args.via_annular_min,
+        hole_to_hole_min=args.hole_to_hole_min,
     )
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -1003,6 +1077,7 @@ def main():
             f"other_lt135={s['other_angles_lt_135']} via_smd={s['via_smd_violations']} "
             f"(min={s['min_via_smd_mil']} mil) via_drill={s['via_drill_violations']} "
             f"(min={s['min_via_drill_mil']} mil) via_annular={s['via_annular_violations']} "
+            f"h2h={s['hole_to_hole_violations']} (min={s['min_hole_to_hole_mil']} mil) "
             f"clr={s['clearance_violations']} pour20h={s['pour_20h_violations']}"
         )
         for e in result["errors"][:50]:

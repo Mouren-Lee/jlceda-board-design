@@ -18,9 +18,11 @@ def main():
     assert {1, 2, 15, 16}.issubset(layer_ids)
 
     geom_code, geom = run_geom(fixture)
-    assert geom_code == 0
-    assert geom["passed"] is True
-    assert geom["summary"]["total_errors"] == 0
+    assert geom_code == 1
+    assert geom["passed"] is False
+    assert geom["summary"]["total_errors"] == 1
+    assert geom["summary"]["hole_to_hole_violations"] == 1
+    assert geom["summary"]["clearance_violations"] == 0
     assert geom["summary"]["pour_20h_violations"] == 0
 
     drc = run_offline_drc(fixture)
@@ -28,17 +30,17 @@ def main():
 
     score_code, score = run_score(fixture)
     assert score_code == 0
-    assert score["score"] == 78.52
+    assert score["score"] == 74.27
     assert score["grade"] == "B"
-    assert score["geometry"]["total_errors"] == 3
+    assert score["geometry"]["total_errors"] == 5
     assert score["metrics"]["routed_nets"] == 50
     assert score["metrics"]["unrouted_nets"] == 12
 
     print(
         "PASS case_stm32f103c8t6_minsys: "
         "components=53 pads=217 tracks=361 vias=61 nets=62 "
-        "geometry_6mil=0 offline_drc=0 score=78.52/B "
-        "geometry_6p5mil=3"
+        "geometry_6mil=1(h2h=1) offline_drc=0 score=74.27/B "
+        "geometry_6p5mil=5"
     )
     return 0
 

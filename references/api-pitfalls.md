@@ -25,11 +25,11 @@
 | 8 | `sch_PrimitiveComponent.create` 传 16 位短缓存 UUID 或漏传 `addIntoPcb` | 16 位 UUID 挂死 120s；漏传 `addIntoPcb=true` 导致导出网表和转 PCB 漏掉该器件 | 查 32 位云端 UUID，并传满 8 参数：`create(dev, x, y, undefined, rot, mirror, true, true)` |
 | 9 | 调 `sch_PrimitiveComponent.initUuid()` 或未绑定 UUID 就直接调 `createNetFlag` | `initUuid()` 超时；直接 `createNetFlag` 找不到符号报错，导致退化去贴文字标签 | 先调 `setNetFlagComponentUuid_Power(DEV_PWR)` 与 `setNetFlagComponentUuid_Ground(DEV_GND)` 绑定离线库持久 UUID，再 `createNetFlag("Power"\|"Ground", net, x, y, 0, false)` |
 | 10 | 删掉用户拖放的临时电源/地符号后引用其 UUID | 报"获取器件详情失败" | 用离线库 `0819f05c4eef4c71ace90d822a990e87` 中：Power `c19033e4f560428090e4fc097513e5e3`、Ground `9a64ac5790a940f7ae40fc736dc6faff` |
-| 10b | `sch_PrimitiveRectangle.create(x, y, w, h, ...)` 把 `y` 当左下角，或给 `sch_PrimitiveText.create` 传对象参数 | 原理图 Y 向上为正，矩形第 2 参数 `topLeftY` 是**顶部 Y**（框体向下占 `[topY-h, topY]`），当左下角会整体下移 `h`；`Text.create` 传对象直接报错 | 矩形：`create(x, topY, w, h, 6, 0, color, null, 1, 1/*虚线*/, 0)`；文本：`create(x, y, text, 0, color, null, fs, bold, false, false, 0)` |
+| 10b | `sch_PrimitiveRectangle.create(x, y, w, h, ...)` 把 `y` 当左下角，或给 `sch_PrimitiveText.create` 传对象参数，或写死仅黑底可见颜色 | 原理图 Y 向上为正，矩形第 2 参数 `topLeftY` 是**顶部 Y**（框体向下占 `[topY-h, topY]`），当左下角会整体下移 `h`；`Text.create` 传对象直接报错；写死亮色在白底主题下不可读 | 主题自适应实线网格：`create(x, topY, w, h, 0, 0, null, null, 1, 0/*实线*/, 0)`；底部居中大标题：`create(cx, bottomY, text, 0, null, null, 24, true, false, false, 5)`（`color=null` 自动适配黑底绿/白底红） |
 | 10c | 用 `getState_Designator()` 的真值判断图框或电源符号是否“无位号” | 图框/部分无位号符号会返回字符串 `"undefined"`（不是空串），会被当成普通器件；导致图框识别失败、器件计数多 1、A3 判定和属性修改落到错误对象 | 统一做 `cleanText`：`String(v ?? "").trim()`，把 `"undefined"` / `"null"` 归一化为空；图框再用“无位号、无网络、最大 BBox”识别，不要只看 designator |
 | 11 | `sch_PrimitivePin.modify(id, { noConnected: true })` | 引脚 Y 坐标被正负取反飞出器件 | 必带原坐标：`modify(id, { x: pin.x, y: pin.y, noConnected: true })` |
-| 12 | `sch_PrimitiveComponent.modify` 批量硬传 `mirror: false` | 原本镜像的器件（如 LDO）引脚左右反置 | 保留原 `mirror` 值；连线前用 `getAllPinsByPrimitiveId` 硬校验引脚坐标 |
-| 13 | `sch_PrimitiveWire.create([[x1,y1],[x2,y2]], net)` | `Error: create failed!` | 扁平四元数组 `create([x1, y1, x2, y2], net)`，端点对齐 5 单位栅格 |
+| 12 | `sch_PrimitiveComponent.modify` 批量硬传 `mirror: false`、移动器件后再手动偏移其子属性、或用 `modify` 移动 `Power/Ground` 符号 | 原本镜像的器件（如 LDO）引脚左右反置；移动器件时 JLCEDA 会自动带动其子属性一起位移，再手动 `Attribute.modify` 叠加偏移会导致位号/型号跑偏 2 倍距离；对 `NetFlag` 调 `modify` 报错“仅当器件类型为元件时允许修改” | 保留原 `mirror` 值；移动器件后不要对子属性重复叠加同一位移量；移动 `Power/Ground` 符号必须 `delete(oldId)` + `createNetFlag(...)` 重建；连线前必须用 `getAllPinsByPrimitiveId` 回读实测引脚坐标，严禁按旧坐标推算导致导线过冲刺入器件本体 |
+| 13 | `sch_PrimitiveWire.create([[x1,y1],[x2,y2]], net)` 或在已接 `Power/Ground` 符号的短线上显式传 `"GND"`/`"+3V3"` | 传嵌套数组报 `Error: create failed!`；接标准 `Power/Ground` 符号的导线传非空 `net` 会在短线上多出冗余的 `"GND"` 文本标签 | 扁平四元数组 `create([x1, y1, x2, y2], net)`，端点对齐 5 单位栅格；连接 `Power/Ground` 符号的导线传 `""`（由符号自动赋网名），或将导线 `Name` 属性设 `valueVisible: false` |
 | 14 | 同网络 T 型分支不切分导线 | 网表不连通 | 在交点把长线切成端点严格重合的分段 |
 | 15 | 给左侧 `NetLabel` 设 `rotation: 180` | 文字整个上下倒置 | `rotation: 0, alignMode: 9`（向右默认 `alignMode: 3`）；竖直向下末端 `rotation: 90, mirror: true`（存为 `alignMode: 1`） |
 | 16 | `sch_PrimitiveAttribute.delete(labelId)` | 源码恒 `return false`，删不掉 | 删父导线 `sch_PrimitiveWire.delete(wireId)`，标签自动销毁；孤立标号可 `modify(id,{value:" ",valueVisible:false,x:-200,y:-200})` 移出隐藏 |
@@ -77,6 +77,7 @@
 | 46 | 用 `pcb_PrimitiveLine.create` 创建多段共线线段，导出时数量/端点与计划不一致 | LCEDA 自动合并同网共线的相邻/重叠线段（保留或改写 primitiveId） | 不要依赖“创建=导出”；以导出快照为准做后续校验，pin/端点匹配用容差 |
 | 47 | 假设 `checkDetailed({ includeGroups: true }).violations` 是分组对象或按 `groups` 读总数 | 当前版本 `violations` 是数组，`groups` 结构可能不存在，统计为 0 或报错 | 读 `Array.isArray(drc.violations)` 后按 `ruleName + errorType` 自行统计；总数看 `drc.totalCount` |
 | 48 | 假设 `layer === 11` 只有 1 条 Polyline（板框） | 强弱电隔离铣槽也画在 `layer 11`，会把合法槽误判为多余板框或删掉 | 区分主闭合外框与设计内槽；验收时要求“主外框 1 个 + 槽与设计一致”，不是无条件仅 1 条 |
+| 49 | 把 `checkDetailed().violations[]` 中的 `minDistance` / `clearance` 当成毫米（`mm`）换算 | 例如 `Hole vs Hole` 报错 `clearance: 1.1811`，误读为 `1.1811 mm (46.5 mil)` 会把两颗 12 mil 过孔中心距算成荒谬的 `58.5 mil`，导致全板误判无孔可放 | **JLCEDA `checkDetailed()` 返回的 `minDistance` / `clearance` 单位是 `10 mil`（`0.254 mm`）！** `1.1811 × 10 = 11.811 mil = 0.3000 mm`（嘉立创标准孔壁净距，含同网过孔；两颗 `12 mil` 钻孔中心距 `≥ 24.0 ~ 25.0 mil` 即可） |
 
 ## 五、版本 API / CLI 变化
 

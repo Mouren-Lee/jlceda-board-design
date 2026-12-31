@@ -19,7 +19,7 @@ AI agent skill for JLCEDA Pro (EasyEDA Pro) schematic and PCB design, covering a
 ### 主要能力
 
 - **半离线安全流程**：强制使用 `HALF_OFFLINE` 模式，以本地 `.eprj2` / `.eprj3` 为唯一事实源；写入前备份文件或整个工程目录并原地修改，写入后显式保存并核对磁盘状态。
-- **原理图自动化与静态校验**：A4/A3 自适应图幅、模块化彩色虚线分区、三级连线、立创基础库优先选型、`export_sch_snapshot.py` 快照导出、6 大图论断言、文字/本体压线碰撞检测及硬件网表 ERC-Plus 静态检查。
+- **原理图自动化与静态校验**：A4/A3 自适应图幅、主题自适应工程师实线网格分区（黑底自动绿/白底自动红）、底部居中大标题与 DNP 灰框、三级连线、立创基础库优先选型、`export_sch_snapshot.py` 快照导出、6 大图论断言、文字/本体压线碰撞检测及硬件网表 ERC-Plus 静态检查。
 - **硬件选型规则**：覆盖电源树、防反接/防倒灌、LDO/MLCC 选型、Type-C、通信接口、模拟采集、继电器/MOS 驱动和 MCU 最小系统。
 - **2/4 层自适应 PCB**：叠层选择、模块化布局、功率线宽、细间距扇出、纯 135° 无直角布线、参考平面与缝合过孔。
 - **多方案布局评估（可选）**：借鉴 CuMind 的四方案思路，支持关键链路、通道、电源回流、空间装配四类候选，同条件试布后对比并由用户选版。
@@ -151,7 +151,7 @@ It is not intended for DDR memory, Gigabit Ethernet, HDMI, PCIe, or other GHz-cl
 ### Highlights
 
 - **Offline-first safety workflow**: Requires `HALF_OFFLINE` mode, treats the local `.eprj2`/`.eprj3` project as the source of truth, backs up the file or entire project folder before writes, edits the original project in place, and verifies explicit saves on disk.
-- **Automated schematic & static ERC-Plus workflow**: Adaptive A4/A3 pages, modular dashed partition frames, three-level connectivity, JLCPCB basic-library preference, `export_sch_snapshot.py` read-only snapshot export, 6 graph invariants, text/body wire-collision checks, and netlist-level hardware ERC-Plus lint.
+- **Automated schematic & static ERC-Plus workflow**: Adaptive A4/A3 pages, theme-adaptive solid-grid partitions (auto-green on dark theme / auto-red on light theme), centered bottom titles and DNP gray masks, three-level connectivity, JLCPCB basic-library preference, `export_sch_snapshot.py` read-only snapshot export, 6 graph invariants, text/body wire-collision checks, and netlist-level hardware ERC-Plus lint.
 - **Hardware design rules**: Power trees, reverse-current protection, LDO/MLCC selection, Type-C, communication interfaces, analog acquisition, relay/MOS drivers, and MCU minimum systems.
 - **Adaptive 2/4-layer PCB workflow**: Stack-up selection, modular placement, power trace sizing, fine-pitch fan-out, 135-degree routing, reference planes, and stitching vias.
 - **Optional multi-candidate layout review**: Borrows CuMind's four-candidate approach—key-path, channel, power/return, and space/assembly—with trial routing under identical conditions and user selection.

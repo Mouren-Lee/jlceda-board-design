@@ -35,8 +35,8 @@ Note:
   snapshot exporter adds them), strict layout mode also rejects components,
   texts, or wires outside the page or overlapping the title block.
 - When ``zones`` are present, every component with a body BBox must be fully
-  contained in at least one dashed zone rectangle; otherwise strict layout mode
-  reports ``[OUTSIDE-ZONE]``.
+  contained in at least one main partition zone rectangle (excluding
+  ``dnp_mask`` overlays); otherwise strict layout mode reports ``[OUTSIDE-ZONE]``.
 """
 import argparse
 import json
@@ -502,7 +502,9 @@ def check_schematic(data, allow_cross=False, strict_layout=False):
     zones = data.get("zones") if isinstance(data.get("zones"), list) else []
     zone_bboxes = [
         z.get("bbox") for z in zones
-        if isinstance(z, dict) and _valid_bbox(z.get("bbox"))
+        if isinstance(z, dict)
+        and z.get("kind") != "dnp_mask"
+        and _valid_bbox(z.get("bbox"))
     ]
 
     if zone_bboxes:
@@ -513,7 +515,7 @@ def check_schematic(data, allow_cross=False, strict_layout=False):
             if not any(_bbox_inside(bb, zb) for zb in zone_bboxes):
                 layout_issues.append(
                     f"[OUTSIDE-ZONE] component {comp.get('designator') or comp.get('id') or '?'} "
-                    f"bbox={bb} is not fully inside any dashed zone"
+                    f"bbox={bb} is not fully inside any zone"
                 )
 
     if _valid_bbox(page_bbox):
@@ -569,6 +571,26 @@ def check_schematic(data, allow_cross=False, strict_layout=False):
                     f"crosses title_block_bbox={title_block_bbox}"
                 )
 
+    for fidx, flg in enumerate(flags):
+        if not isinstance(flg, dict) or "x" not in flg or "y" not in flg:
+            continue
+        fx, fy = float(flg["x"]), float(flg["y"])
+        fnet = str(flg.get("net") or "")
+        ftype = str(flg.get("type") or "")
+        if ftype.lower() == "ground":
+            fb = [fx - 10.0, fy - 18.0, fx + 10.0, fy - 1.0]
+        else:
+            fb = [fx - 10.0, fy + 1.0, fx + 10.0, fy + 18.0]
+        for idx, w in enumerate(wires):
+            if str(w.get("net") or "") == fnet:
+                continue
+            if _seg_intersects_aabb(w, fb, inset=0.0):
+                layout_issues.append(
+                    f"[FLAG-WIRE-COLLISION] {ftype or 'NetFlag'}#{fidx}({fnet}) at ({fx},{fy}) "
+                    f"overlaps foreign wire#{idx}(net={w.get('net')})"
+                )
+                break
+
     for comp in components:
         if not isinstance(comp, dict):
             continue
@@ -596,6 +618,120 @@ def check_schematic(data, allow_cross=False, strict_layout=False):
             continue
         kind = str(txt.get("kind") or "text")
         tnet = str(txt.get("net") or "")
+        if kind == "note_text":
+            pad = 3.0
+            padded_bb = [float(bb[0]) - pad, float(bb[1]) - pad, float(bb[2]) + pad, float(bb[3]) + pad]
+            for comp in components:
+                if not isinstance(comp, dict) or not _valid_bbox(comp.get("body_bbox")):
+                    continue
+                if _bbox_intersects(padded_bb, comp["body_bbox"]):
+                    layout_issues.append(
+                        f"[TEXT-BODY-COLLISION] note_text#{tidx}({label!r}) "
+                        f"overlaps component {comp.get('designator') or comp.get('id') or '?'} "
+                        f"bbox={comp['body_bbox']}"
+                    )
+                    break
+            for flg in flags:
+                if not isinstance(flg, dict) or "x" not in flg or "y" not in flg:
+                    continue
+                fx, fy = float(flg["x"]), float(flg["y"])
+                ftype = str(flg.get("type") or "")
+                if ftype.lower() == "ground":
+                    fb = [fx - 12.0, fy - 20.0, fx + 12.0, fy]
+                else:
+                    fb = [fx - 12.0, fy, fx + 12.0, fy + 24.0]
+                if _bbox_intersects(padded_bb, fb):
+                    layout_issues.append(
+                        f"[TEXT-FLAG-COLLISION] note_text#{tidx}({label!r}) "
+                        f"overlaps {ftype or 'NetFlag'}({flg.get('net', '')}) at ({fx},{fy})"
+                    )
+                    break
+            for oidx, otxt in enumerate(texts):
+                if oidx == tidx or not isinstance(otxt, dict):
+                    continue
+                obb = otxt.get("bbox")
+                olabel = str(otxt.get("text") or "").strip()
+                if not _valid_bbox(obb) or not olabel:
+                    continue
+                # Avoid duplicate pair reporting when both are note_text
+                if str(otxt.get("kind") or "") == "note_text" and oidx < tidx:
+                    continue
+                if _bbox_intersects(padded_bb, obb):
+                    layout_issues.append(
+                        f"[TEXT-TEXT-COLLISION] note_text#{tidx}({label!r}) "
+                        f"overlaps {otxt.get('kind') or 'text'}#{oidx}({olabel!r})"
+                    )
+                    break
+        elif kind == "component_attr":
+            parent_des = str(txt.get("parent_designator") or "")
+            for comp in components:
+                if not isinstance(comp, dict) or not _valid_bbox(comp.get("body_bbox")):
+                    continue
+                cdes = str(comp.get("designator") or comp.get("id") or "?")
+                cb = comp["body_bbox"]
+                inner_cb = [float(cb[0]) + 1.5, float(cb[1]) + 1.5, float(cb[2]) - 1.5, float(cb[3]) - 1.5]
+                if _valid_bbox(inner_cb) and _bbox_intersects(bb, inner_cb):
+                    layout_issues.append(
+                        f"[ATTR-BODY-COLLISION] attr#{tidx}({label!r}, parent={parent_des}) "
+                        f"overlaps component {cdes} bbox={cb}"
+                    )
+                    break
+            for flg in flags:
+                if not isinstance(flg, dict) or "x" not in flg or "y" not in flg:
+                    continue
+                fx, fy = float(flg["x"]), float(flg["y"])
+                ftype = str(flg.get("type") or "")
+                if ftype.lower() == "ground":
+                    fb = [fx - 10.0, fy - 18.0, fx + 10.0, fy]
+                else:
+                    fb = [fx - 10.0, fy, fx + 10.0, fy + 20.0]
+                if _bbox_intersects(bb, fb):
+                    layout_issues.append(
+                        f"[ATTR-FLAG-COLLISION] attr#{tidx}({label!r}, parent={parent_des}) "
+                        f"overlaps {ftype or 'NetFlag'}({flg.get('net', '')}) at ({fx},{fy})"
+                    )
+                    break
+            for oidx, otxt in enumerate(texts):
+                if oidx <= tidx or not isinstance(otxt, dict):
+                    continue
+                obb = otxt.get("bbox")
+                olabel = str(otxt.get("text") or "").strip()
+                if not _valid_bbox(obb) or not olabel:
+                    continue
+                if _bbox_intersects(bb, obb):
+                    layout_issues.append(
+                        f"[ATTR-TEXT-COLLISION] attr#{tidx}({label!r}, parent={parent_des}) "
+                        f"overlaps {otxt.get('kind') or 'text'}#{oidx}({olabel!r})"
+                    )
+                    break
+        elif kind == "net_label":
+            for comp in components:
+                if not isinstance(comp, dict) or not _valid_bbox(comp.get("body_bbox")):
+                    continue
+                cdes = str(comp.get("designator") or comp.get("id") or "?")
+                cb = comp["body_bbox"]
+                inner_cb = [float(cb[0]) + 1.0, float(cb[1]) + 1.0, float(cb[2]) - 1.0, float(cb[3]) - 1.0]
+                if _valid_bbox(inner_cb) and _bbox_intersects(bb, inner_cb):
+                    layout_issues.append(
+                        f"[LABEL-BODY-COLLISION] net_label#{tidx}({label!r}) "
+                        f"overlaps component {cdes} bbox={cb} (extend wire or hide internal label)"
+                    )
+                    break
+            for flg in flags:
+                if not isinstance(flg, dict) or "x" not in flg or "y" not in flg:
+                    continue
+                fx, fy = float(flg["x"]), float(flg["y"])
+                ftype = str(flg.get("type") or "")
+                if ftype.lower() == "ground":
+                    fb = [fx - 10.0, fy - 18.0, fx + 10.0, fy]
+                else:
+                    fb = [fx - 10.0, fy, fx + 10.0, fy + 20.0]
+                if _bbox_intersects(bb, fb):
+                    layout_issues.append(
+                        f"[LABEL-FLAG-COLLISION] net_label#{tidx}({label!r}) "
+                        f"overlaps {ftype or 'NetFlag'}({flg.get('net', '')}) at ({fx},{fy})"
+                    )
+                    break
         for idx, w in enumerate(wires):
             if kind == "net_label" and tnet and tnet == str(w.get("net") or ""):
                 continue

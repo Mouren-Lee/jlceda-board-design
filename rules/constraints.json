@@ -24,6 +24,9 @@
     "pour_20h_pullback_min_mil": 31.4,
     "via_drill_min_mil": 11.8,
     "via_annular_ring_min_mil": 7.8,
+    "hole_to_hole_min_mil": 11.8,
+    "l16_borrow_max_nets": 5,
+    "l16_borrow_max_length_mil": 1500.0,
     "fragment_segment_min_mil": 19.685,
     "long_diagonal_max_mil": 118.11,
     "route_endpoint_tolerance_mil": 0.6,
@@ -186,6 +189,21 @@
       "threshold": 0,
       "unit": "count",
       "source": "references/release-checklist.md",
+      "evidence_fields": ["gates.geometry.errors"],
+      "status": "active"
+    },
+    {
+      "id": "GEO-08B-HOLE-TO-HOLE",
+      "title": "钻孔壁净距门禁（含同网过孔）",
+      "description": "所有过孔之间及过孔与通孔焊盘钻孔之间的孔壁边缘净距（含同网过孔）不得小于 11.8 mil（0.30 mm，对应 JLCEDA otherClearance 1.1811 × 10 mil），防止同网重孔或钻孔过近被板厂/原生 DRC 拦截。",
+      "scope": "pcb",
+      "enforcement": "hard",
+      "severity": "P0",
+      "metric": "gates.geometry.summary.hole_to_hole_violations",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/pcb-rules.md#2-布线纯-135-无直角无酸角",
       "evidence_fields": ["gates.geometry.errors"],
       "status": "active"
     },
@@ -408,7 +426,7 @@
     {
       "id": "ROUTE-ADV-07-PAD-EXIT",
       "title": "焊盘出线方向候选（RT-32）",
-      "description": "SMD 矩形/长圆焊盘应按本地长轴方向、从短边中心出线；斜出、侧出、偏心或出盘后未留 0.20 mm 直段即转弯列为 P2 候选，需结合封装方向与局部铜形复核。",
+      "description": "矩形/长圆 SMD 焊盘应沿长轴从短边中心直出，正方形 SMD 焊盘应从四条直边中点直出，且正方形/矩形焊盘（含 1 脚方形通孔焊盘）均禁止从四个 90° 直角斜出；斜出、侧出、偏心或出盘后未留 0.20 mm 直段即转弯列为 P2 候选，新布线阶段应将 diagonal（直角斜出）清零。",
       "scope": "pcb",
       "enforcement": "advisory",
       "severity": "P2",
@@ -467,6 +485,69 @@
       "evidence_fields": ["advisory.evidence.silk_pad_overlaps"],
       "when": [
         {"path": "coverage.silkscreen_included", "equals": true}
+      ],
+      "status": "active"
+    },
+    {
+      "id": "PLACE-01-PAD-OVERLAP",
+      "title": "器件焊盘/通孔物理重叠阻断",
+      "description": "同层任意两器件、或跨层但含通孔焊盘的任意两器件（如顶层贴片按键 SW1 与底层通孔排针 H4/JP1）的焊盘包围盒严禁重叠；阶段 4 布局必须清零方可进入布线。",
+      "scope": "pcb",
+      "enforcement": "hard",
+      "severity": "P0",
+      "metric": "advisory.metrics.component_pad_overlap_count",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/pcb-rules.md#1-布局机械结构与特殊功能模块摆放",
+      "evidence_fields": ["advisory.evidence.component_pad_overlaps"],
+      "status": "active"
+    },
+    {
+      "id": "PLACE-02-PLUGGABLE-BOTTOM",
+      "title": "可插拔/人工操作件禁放背面",
+      "description": "按键（SW/KEY/BTN）、跳线帽（JP）、USB 连接器，以及含双排插针底板接口时的辅助排针（H/J）禁止放到背面 L2，防止插面包板/母座顶死且无法操作。",
+      "scope": "pcb",
+      "enforcement": "advisory",
+      "severity": "P1",
+      "metric": "advisory.metrics.pluggable_bottom_count",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/pcb-rules.md#2-布线纯-135-无直角无酸角",
+      "evidence_fields": ["advisory.evidence.pluggable_bottom"],
+      "status": "active"
+    },
+    {
+      "id": "PLACE-03-CRYSTAL-LAYER",
+      "title": "晶振与负载电容必须同层",
+      "description": "HSE/LSE 晶振及其负载电容必须与主控同在顶层 L1 且 0 过孔短连，禁止翻到底层 L2。",
+      "scope": "pcb",
+      "enforcement": "advisory",
+      "severity": "P1",
+      "metric": "gates.layout_score.metrics.crystal_layer_mismatches",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/pcb-rules.md#1-布局机械结构与特殊功能模块摆放",
+      "evidence_fields": ["gates.layout_score.findings"],
+      "status": "active"
+    },
+    {
+      "id": "ROUTE-ADV-09-INNER-PLANE-BORROW",
+      "title": "四层内电层走线配额告警",
+      "description": "四层板 L15(GND) 严禁走信号线；L16(PWR) 最多仅允许 ≤ 5 条低速普通 GPIO 短距借道且总借道走线长度 ≤ 1500 mil（约 38 mm），防止切碎电源平面。",
+      "scope": "pcb",
+      "enforcement": "advisory",
+      "severity": "P1",
+      "metric": "advisory.metrics.inner_plane_borrow_violation_count",
+      "operator": "==",
+      "threshold": 0,
+      "unit": "count",
+      "source": "references/pcb-rules.md#3-叠层与阻抗",
+      "evidence_fields": ["advisory.evidence.inner_plane_borrows"],
+      "when": [
+        {"path": "advisory.checked.inner_plane_borrow", "equals": true}
       ],
       "status": "active"
     }

@@ -31,12 +31,21 @@ Safety & DFM guardrails:
 import argparse
 import array
 from collections import defaultdict
+import hashlib
 import heapq
 import json
 import math
 import os
 import re
 import sys
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -434,16 +443,21 @@ class Router:
             if t["net"] == net:
                 continue
             self.mark_seg(vblk, t["x1"], t["y1"], t["x2"], t["y2"], vr + t["width"] / 2.0 + CLR + margin_guard)
+        h2h_min = check_pcb_geom.HOLE_TO_HOLE_MIN_MIL + 0.5
         for v in self.vias:
+            v_drill = float(v.get("drill_dia", v.get("hole", via_hole)) or via_hole)
+            h2h_rad = (via_hole + v_drill) * 0.5 + h2h_min
             if v["net"] == net:
-                continue
-            self.mark_disc(vblk, v["x"], v["y"], vr + v["outer_dia"] / 2.0 + CLR + margin_guard)
+                # Prevent punching a new via within < 0.30 mm drill-wall clearance of an existing same-net via
+                self.mark_disc(vblk, v["x"], v["y"], max(vr + v["outer_dia"] / 2.0 + 1.0, h2h_rad))
+            else:
+                self.mark_disc(vblk, v["x"], v["y"], max(vr + v["outer_dia"] / 2.0 + CLR + margin_guard, h2h_rad))
         for p in self.pads:
             hole = p.get("hole")
             if hole:
                 try:
                     if hole[0] == "ROUND" and float(hole[1]) > 0:
-                        self.mark_disc(vblk, p["x"], p["y"], float(hole[1]) / 2.0 + via_hole / 2.0 + 4.0)
+                        self.mark_disc(vblk, p["x"], p["y"], float(hole[1]) / 2.0 + via_hole / 2.0 + h2h_min)
                 except Exception:
                     pass
         via_ok = bytearray(CELLS)
@@ -536,6 +550,9 @@ class Router:
                     if not can_add_ray_at_cell(opp, t_dirs, (L, nix) in center_cells):
                         continue
                 step_cost = 10 if dx == 0 or dy == 0 else 14
+                # Strongly discourage 45-degree diagonal corner exit/entry directly at pad centers (RT-32)
+                if dx and dy and ((dir_idx == NO_DIR and cur_is_center) or (L, nix) in center_cells):
+                    step_cost += 80
                 if dir_idx != NO_DIR and ndir != dir_idx:
                     step_cost += 2
                 ng = g + step_cost
@@ -653,7 +670,9 @@ class Router:
             )
             if found is None:
                 des = p.get("d") or self.pad_owner.get(p.get("id"), "?")
-                return None, None, f"pad {des}.{p.get('pad_number', '?')} exp={exp}"
+                blockers = self.find_nearby_blocking_nets(p, net, layers, radius=110.0)
+                blocker_msg = f" nearby_blocking_nets={blockers}" if blockers else ""
+                return None, None, (exp, f"pad {des}.{p.get('pad_number', '?')} exp={exp}{blocker_msg}")
             tr, vi, steps, vcells = self.path_to_routes(net, found, parent, layers, width, via_hole, via_dia)
             all_tracks.extend(tr)
             all_vias.extend(vi)
@@ -670,6 +689,31 @@ class Router:
             unconnected.pop(idx_pos)
         return all_tracks, all_vias, None
 
+    def find_nearby_blocking_nets(self, pad, net, layers, radius=110.0, limit=8):
+        """Return nearest foreign signal nets around a blocked pad to guide cluster expansion."""
+        px, py = float(pad["x"]), float(pad["y"])
+        layer_set = set(layers)
+        best_dist = {}
+        for t in self.tracks:
+            tnet = str(t.get("net") or "")
+            if not tnet or tnet == net or t.get("layer") not in layer_set:
+                continue
+            if MAIN_POWER_RE.match(tnet) or CRITICAL_CRYSTAL_RE.search(tnet) or CRITICAL_DIFF_RE.search(tnet):
+                continue
+            d = check_pcb_geom.dist_point_to_seg(px, py, t["x1"], t["y1"], t["x2"], t["y2"])
+            if d <= radius and (tnet not in best_dist or d < best_dist[tnet]):
+                best_dist[tnet] = d
+        for v in self.vias:
+            vnet = str(v.get("net") or "")
+            if not vnet or vnet == net:
+                continue
+            if MAIN_POWER_RE.match(vnet) or CRITICAL_CRYSTAL_RE.search(vnet) or CRITICAL_DIFF_RE.search(vnet):
+                continue
+            d = math.hypot(px - float(v["x"]), py - float(v["y"]))
+            if d <= radius and (vnet not in best_dist or d < best_dist[vnet]):
+                best_dist[vnet] = d
+        return [n for n, _ in sorted(best_dist.items(), key=lambda kv: kv[1])[:limit]]
+
     def route_net_full(self, net, width, layers, via_hole, via_dia):
         """Rip up `net` tracks/vias and route all its pads with 135-deg & via-SMD guarantees."""
         self.tracks = [t for t in self.tracks if t["net"] != net]
@@ -682,7 +726,10 @@ class Router:
         pad_anchors = [self.pad_center_cells(p, layers, blocked) for p in pads_net]
         attempts = [(0, None)]
         n_pads = len(pads_net)
-        if n_pads >= 3:
+        if n_pads == 2:
+            # Check reverse direction too so we always pinpoint whichever endpoint is trapped
+            attempts.append((1, None))
+        elif n_pads >= 3:
             for r_i in range(1, min(n_pads, 5)):
                 attempts.append((r_i, None))
             if n_pads == 3:
@@ -690,7 +737,7 @@ class Router:
                 attempts.extend([(0, [2, 1]), (1, [2, 0]), (2, [0, 1])])
 
         all_tracks = all_vias = None
-        last_err = ""
+        best_err = None  # (exp, msg) — keep smallest exp so we pinpoint the truly boxed-in pad
         for root_idx, fixed_order in attempts:
             tr, vi, err = self._attempt_tree_order(
                 root_idx, fixed_order, pad_anchors, pads_net, blocked, via_ok, layers, net, width, via_hole, via_dia
@@ -698,8 +745,12 @@ class Router:
             if err is None:
                 all_tracks, all_vias = tr, vi
                 break
-            last_err = err
+            if best_err is None or err[0] < best_err[0]:
+                best_err = err
+            if n_pads == 2 and best_err[0] < 5000:
+                break
         if all_tracks is None:
+            last_err = best_err[1] if best_err is not None else "unknown"
             raise RuntimeError(
                 f"route failed {net} ({last_err}) after {len(attempts)} pad-order attempt(s); "
                 f"check tight board/obstacle spacing or neck-down track width"
@@ -710,6 +761,78 @@ class Router:
         for v in all_vias:
             self.vias.append(dict(id="NEWV", net=net, x=v["x"], y=v["y"], outer_dia=v["dia"], drill_dia=v["hole"]))
         return all_tracks, all_vias
+
+    def route_nets_batch(self, net_specs, max_rounds=6):
+        """Rip up ALL listed nets up front, then route with automatic rip-up & reroute reordering.
+
+        Unlike sequential single-net rip-up (where old tracks of later nets block earlier nets),
+        this clears the entire cluster before Round 1 and promotes any failing net to the front
+        of the queue on subsequent rounds (up to ``max_rounds`` unique orders).
+        """
+        target_nets = {spec[0] for spec in net_specs}
+        base_tracks = [dict(t) for t in self.tracks if t["net"] not in target_nets]
+        base_vias = [dict(v) for v in self.vias if v["net"] not in target_nets]
+
+        def _net_span(net_name):
+            ps = [p for p in self.pads if p["net"] == net_name]
+            if len(ps) < 2:
+                return 0.0
+            xs = [float(p["x"]) for p in ps]
+            ys = [float(p["y"]) for p in ps]
+            return (max(xs) - min(xs)) + (max(ys) - min(ys))
+
+        spec_by_name = {spec[0]: spec for spec in net_specs}
+        initial_order = [spec[0] for spec in net_specs]
+        # Candidate fallback orders if promote-to-front repeats
+        fallback_orders = [
+            sorted(initial_order, key=_net_span),                  # shortest-span first
+            sorted(initial_order, key=_net_span, reverse=True),    # longest-span first
+            list(reversed(initial_order)),
+        ]
+
+        tried = set()
+        queue_order = list(initial_order)
+        last_err = ""
+        rounds_budget = max(1, int(max_rounds))
+        for round_idx in range(1, rounds_budget + 1):
+            order_key = tuple(queue_order)
+            if order_key in tried:
+                next_order = next((o for o in fallback_orders if tuple(o) not in tried), None)
+                if next_order is None:
+                    break
+                queue_order = list(next_order)
+                order_key = tuple(queue_order)
+            tried.add(order_key)
+
+            self.tracks = [dict(t) for t in base_tracks]
+            self.vias = [dict(v) for v in base_vias]
+            round_tracks, round_vias = [], []
+            failed_net = None
+            for net_name in queue_order:
+                net, width, layers, hole, dia = spec_by_name[net_name]
+                try:
+                    tr, vi = self.route_net_full(net, width, layers, hole, dia)
+                    round_tracks.extend(tr)
+                    round_vias.extend(vi)
+                except RuntimeError as exc:
+                    failed_net = net_name
+                    last_err = f"round {round_idx} order={queue_order}: {exc}"
+                    break
+            if failed_net is None:
+                return round_tracks, round_vias, list(queue_order), round_idx
+            # Promote the failing net to the front for the next rip-up & reroute round
+            queue_order = [failed_net] + [n for n in queue_order if n != failed_net]
+
+        self.tracks = base_tracks
+        self.vias = base_vias
+        raise RuntimeError(
+            f"batch route failed after {len(tried)} order attempt(s); last error: {last_err}. "
+            f"Hints: (1) add listed nearby_blocking_nets (including inner-belly tracks under unexposed LQFP) "
+            f"into --nets as one cluster; (2) use compact 20/12 via (12:20) & 6 mil neck-down; "
+            f"(3) allow inner power layer 16 for <=3-5 low-speed GPIOs "
+            f"(JLCEDA 4L ids: 1=Top, 15=Inner1_GND[no-route], 16=Inner2_PWR, 2=Bottom); "
+            f"(4) if still blocked, stop and ask user to shift local passives."
+        )
 
     def route_pad_to_net(self, net, pad_d, pad_n, width, layers, via_hole, via_dia, exclude_via=None):
         blocked, via_ok = self.build_maps(net, width, layers, via_dia, via_hole)
@@ -824,11 +947,13 @@ def main():
     ap.add_argument("--via-smd-min", type=float, default=8.0)
     ap.add_argument("--margin", type=float, default=20.0)
     ap.add_argument("--max-exp", type=int, default=8000000)
+    ap.add_argument("--reroute-rounds", type=int, default=6, help="max rip-up & reroute net-order attempts in --mode net (default: 6)")
     ap.add_argument("--allow-critical-nets", action="store_true", help="override protection for crystal/differential/thin-power nets")
     ap.add_argument("--allow-micro-via", action="store_true", help="allow via drill < 12 mil (0.3mm) paid special process")
     ap.add_argument("--out", default="pcb_route_plan.json")
     a = ap.parse_args()
 
+    snapshot_sha256 = _file_sha256(a.snapshot)
     snap = json.load(open(a.snapshot, encoding="utf-8"))
     r = Router(
         snap, step=a.step, clearance=a.clearance, margin=a.margin,
@@ -836,14 +961,26 @@ def main():
     )
     all_tracks, all_vias = [], []
     routed_nets = []
+    routed_order = []
     if a.mode == "net":
-        for (net, width, layers, hole, dia) in parse_nets_arg(a.nets):
+        net_specs = parse_nets_arg(a.nets)
+        for (net, width, layers, hole, dia) in net_specs:
             validate_routing_target(net, width, hole, dia, a.allow_critical_nets, a.allow_micro_via)
+        if len(net_specs) > 1:
+            print("[route batch]", [s[0] for s in net_specs], f"max_rounds={a.reroute_rounds}")
+            all_tracks, all_vias, routed_order, used_round = r.route_nets_batch(
+                net_specs, max_rounds=a.reroute_rounds
+            )
+            routed_nets = [s[0] for s in net_specs]
+            print(f"  batch OK on round {used_round} order={routed_order} tracks={len(all_tracks)} vias={len(all_vias)}")
+        elif len(net_specs) == 1:
+            net, width, layers, hole, dia = net_specs[0]
             print("[route net]", net, "width", width, "layers", layers, "via", f"{dia}/{hole}")
             tr, vi = r.route_net_full(net, width, layers, hole, dia)
             all_tracks.extend(tr)
             all_vias.extend(vi)
             routed_nets.append(net)
+            routed_order.append(net)
             print("  tracks=%d vias=%d" % (len(tr), len(vi)))
     else:
         validate_routing_target(a.net, a.width, a.hole, a.dia, a.allow_critical_nets, a.allow_micro_via)
@@ -871,7 +1008,13 @@ def main():
                 for pnet, px, py in existing
             )
         ]
-    plan = {"replace_nets": routed_nets, "tracks": all_tracks, "vias": all_vias}
+    plan = {
+        "source_snapshot_sha256": snapshot_sha256,
+        "replace_nets": routed_nets,
+        "routed_order": routed_order,
+        "tracks": all_tracks,
+        "vias": all_vias,
+    }
     if a.allow_micro_via:
         plan["allow_micro_via"] = True
     json.dump(plan, open(a.out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)

@@ -44,10 +44,19 @@ ADVISORY_EVIDENCE_KEYS = {
     "ROUTE-ADV-06-PARALLEL-REDUNDANT": "parallel_redundant",
     "ROUTE-ADV-07-PAD-EXIT": "pad_exits",
     "ROUTE-ADV-08-RETURN-VIA": "return_vias",
+    "ROUTE-ADV-09-INNER-PLANE-BORROW": "inner_plane_borrows",
     "PL-22-SILK-OVERLAP": "silk_pad_overlaps",
+    "PLACE-01-PAD-OVERLAP": "component_pad_overlaps",
+    "PLACE-02-PLUGGABLE-BOTTOM": "pluggable_bottom",
 }
 
 GROUND_NET_NAMES = {"GND", "AGND", "PGND", "DGND"}
+PLUGGABLE_ALWAYS_TOP_RE = re.compile(r"(?i)^(SW|KEY|BTN|JP|USB|TYPEC)\d*")
+HEADER_RE = re.compile(r"(?i)^(H|J|P|CN|CON)\d+")
+POWER_PLANE_NET_RE = re.compile(
+    r"(?i)^([apds]?gnd\d*|gnd_[a-z0-9_]+|vss[a-z0-9_]*|vbus\d*|vcc[a-z0-9_]*|vdd[a-z0-9_]*|"
+    r"[+\-]?\d+([._]\d+)?v\d*[a-z]*|[+\-]?v\d+([._]\d+)?[a-z]*)$"
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -551,13 +560,20 @@ def _audit_pad_exits(
         net = str(pad.get("net") or "")
         layer = int(pad.get("layer") or 1)
         shape = str(pad.get("shape") or "")
-        if not net or pad.get("is_th") or shape not in ("RECT", "OVAL"):
+        is_th = bool(pad.get("is_th"))
+        if not net:
+            continue
+        if is_th:
+            if shape != "RECT":
+                continue
+        elif shape not in ("RECT", "OVAL"):
             continue
         width = float(pad.get("w") or 0.0)
         height = float(pad.get("h") or 0.0)
         if min(width, height) <= 0.0:
             continue
         examined += 1
+        is_square = abs(width - height) <= 0.5
         long_axis = 0 if width >= height else 1
         long_size = max(width, height)
         across_size = min(width, height)
@@ -567,76 +583,84 @@ def _audit_pad_exits(
         )
         pad_number = _pad_number(raw_pad)
 
-        for point, other, track_index in endpoints_by_key.get((net, layer), []):
-            if check_pcb_geom.dist_point_to_pad(point[0], point[1], pad) > endpoint_tolerance:
-                continue
-            if check_pcb_geom.dist_point_to_pad(other[0], other[1], pad) <= endpoint_tolerance:
-                continue
-            start = check_pcb_geom.to_pad_local(point[0], point[1], pad)
-            end = check_pcb_geom.to_pad_local(other[0], other[1], pad)
-            delta_x = end[0] - start[0]
-            delta_y = end[1] - start[1]
-            magnitude = max(abs(delta_x), abs(delta_y))
-            cross_magnitude = min(abs(delta_x), abs(delta_y))
-            if magnitude <= 1e-6:
-                continue
+        check_layers = (1, 2, 15, 16) if is_th else (layer,)
+        for check_layer in check_layers:
+            for point, other, track_index in endpoints_by_key.get((net, check_layer), []):
+                if check_pcb_geom.dist_point_to_pad(point[0], point[1], pad) > endpoint_tolerance:
+                    continue
+                if check_pcb_geom.dist_point_to_pad(other[0], other[1], pad) <= endpoint_tolerance:
+                    continue
+                start = check_pcb_geom.to_pad_local(point[0], point[1], pad)
+                end = check_pcb_geom.to_pad_local(other[0], other[1], pad)
+                delta_x = end[0] - start[0]
+                delta_y = end[1] - start[1]
+                magnitude = max(abs(delta_x), abs(delta_y))
+                cross_magnitude = min(abs(delta_x), abs(delta_y))
+                if magnitude <= 1e-6:
+                    continue
 
-            reason: Optional[str] = None
-            exit_axis = 0 if abs(delta_x) >= abs(delta_y) else 1
-            runout: Optional[float] = None
-            if cross_magnitude > max(1e-6, diagonal_ratio * magnitude):
-                reason = "diagonal"
-            elif exit_axis != long_axis:
-                reason = "side"
-            else:
-                perpendicular = start[1 - long_axis]
-                if abs(perpendicular) > endpoint_tolerance + center_offset_ratio * across_size:
-                    reason = "offset"
+                reason: Optional[str] = None
+                exit_axis = 0 if abs(delta_x) >= abs(delta_y) else 1
+                runout: Optional[float] = None
+                if cross_magnitude > max(1e-6, diagonal_ratio * magnitude):
+                    reason = "diagonal"
+                elif is_th:
+                    # For square/rect through-hole pads (e.g. pin-1), only forbid 45-degree corner exits.
+                    continue
+                elif not is_square and exit_axis != long_axis:
+                    reason = "side"
                 else:
-                    runout = abs(end[long_axis]) - long_size * 0.5
-                    track_width = _float(tracks[track_index].get("width"), 0.0)
-                    required = min(runout_mil, track_width) if track_width > 0 else runout_mil
-                    if runout + endpoint_tolerance < required:
-                        next_key = (net, layer, *_endpoint_key(other))
-                        for next_point, next_index in graph.get(next_key, []):
-                            if next_index == track_index:
-                                continue
-                            next_local = check_pcb_geom.to_pad_local(next_point[0], next_point[1], pad)
-                            next_dx = next_local[0] - end[0]
-                            next_dy = next_local[1] - end[1]
-                            next_magnitude = max(abs(next_dx), abs(next_dy))
-                            if next_magnitude <= 1e-6:
-                                continue
-                            if exit_axis == 0:
-                                if abs(next_dy) > 1e-6:
+                    axis_for_check = exit_axis if is_square else long_axis
+                    axis_len = width if axis_for_check == 0 else height
+                    cross_len = height if axis_for_check == 0 else width
+                    perpendicular = start[1 - axis_for_check]
+                    if abs(perpendicular) > endpoint_tolerance + center_offset_ratio * cross_len:
+                        reason = "offset"
+                    else:
+                        runout = abs(end[axis_for_check]) - axis_len * 0.5
+                        track_width = _float(tracks[track_index].get("width"), 0.0)
+                        required = min(runout_mil, track_width) if track_width > 0 else runout_mil
+                        if runout + endpoint_tolerance < required:
+                            next_key = (net, check_layer, *_endpoint_key(other))
+                            for next_point, next_index in graph.get(next_key, []):
+                                if next_index == track_index:
+                                    continue
+                                next_local = check_pcb_geom.to_pad_local(next_point[0], next_point[1], pad)
+                                next_dx = next_local[0] - end[0]
+                                next_dy = next_local[1] - end[1]
+                                next_magnitude = max(abs(next_dx), abs(next_dy))
+                                if next_magnitude <= 1e-6:
+                                    continue
+                                if exit_axis == 0:
+                                    if abs(next_dy) > 1e-6:
+                                        reason = "early_turn"
+                                        break
+                                elif abs(next_dx) > 1e-6:
                                     reason = "early_turn"
                                     break
-                            elif abs(next_dx) > 1e-6:
-                                reason = "early_turn"
-                                break
-            if not reason:
-                continue
-            key = (pad_id or f"{pad['x']:.3f}:{pad['y']:.3f}", track_index, reason)
-            if key in seen:
-                continue
-            seen.add(key)
-            track = tracks[track_index]
-            findings.append(
-                {
-                    "designator": designator,
-                    "pad_number": pad_number,
-                    "net": net,
-                    "layer": layer,
-                    "track_id": _track_id(track, track_index),
-                    "reason": reason,
-                    "xy_mil": [round(float(pad["x"]), 3), round(float(pad["y"]), 3)],
-                    "from_mil": [round(point[0], 3), round(point[1], 3)],
-                    "to_mil": [round(other[0], 3), round(other[1], 3)],
-                    "pad_local_from_mil": [round(start[0], 3), round(start[1], 3)],
-                    "pad_local_to_mil": [round(end[0], 3), round(end[1], 3)],
-                    "runout_mil": round(runout, 3) if runout is not None else None,
-                }
-            )
+                if not reason:
+                    continue
+                key = (pad_id or f"{pad['x']:.3f}:{pad['y']:.3f}", track_index, reason)
+                if key in seen:
+                    continue
+                seen.add(key)
+                track = tracks[track_index]
+                findings.append(
+                    {
+                        "designator": designator,
+                        "pad_number": pad_number,
+                        "net": net,
+                        "layer": check_layer,
+                        "track_id": _track_id(track, track_index),
+                        "reason": reason,
+                        "xy_mil": [round(float(pad["x"]), 3), round(float(pad["y"]), 3)],
+                        "from_mil": [round(point[0], 3), round(point[1], 3)],
+                        "to_mil": [round(other[0], 3), round(other[1], 3)],
+                        "pad_local_from_mil": [round(start[0], 3), round(start[1], 3)],
+                        "pad_local_to_mil": [round(end[0], 3), round(end[1], 3)],
+                        "runout_mil": round(runout, 3) if runout is not None else None,
+                    }
+                )
     findings.sort(
         key=lambda item: (
             str(item.get("designator") or ""),
@@ -821,6 +845,159 @@ def _audit_silk_pad_overlaps(
     return {"checked": True, "overlaps": overlaps}
 
 
+def _audit_component_pad_overlaps(
+    snapshot: Dict[str, Any],
+    normalized_pads: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Detect same-layer AND through-hole cross-layer component pad-bbox overlaps."""
+    pad_map = {str(npad.get("id") or ""): npad for _, npad in normalized_pads if npad.get("id")}
+    boxes = []
+    for comp in snapshot.get("components", []) or []:
+        if not isinstance(comp, dict):
+            continue
+        des = str(comp.get("designator") or comp.get("id") or "?")
+        layer = int(_float(comp.get("layer"), 1))
+        ps = [pad_map[str(pid)] for pid in (comp.get("pad_ids") or []) if str(pid) in pad_map]
+        if not ps:
+            continue
+        xmin = min(p["x"] - p["aabb_hw"] for p in ps)
+        xmax = max(p["x"] + p["aabb_hw"] for p in ps)
+        ymin = min(p["y"] - p["aabb_hh"] for p in ps)
+        ymax = max(p["y"] + p["aabb_hh"] for p in ps)
+        has_th = any(p["is_th"] for p in ps)
+        boxes.append((des, layer, has_th, (xmin, ymin, xmax, ymax)))
+
+    overlaps: List[Dict[str, Any]] = []
+    for i in range(len(boxes)):
+        d1, l1, th1, b1 = boxes[i]
+        for j in range(i + 1, len(boxes)):
+            d2, l2, th2, b2 = boxes[j]
+            if l1 != l2 and not (th1 or th2):
+                continue
+            ox = min(b1[2], b2[2]) - max(b1[0], b2[0])
+            oy = min(b1[3], b2[3]) - max(b1[1], b2[1])
+            if ox > 0.5 and oy > 0.5:
+                cx = (max(b1[0], b2[0]) + min(b1[2], b2[2])) * 0.5
+                cy = (max(b1[1], b2[1]) + min(b1[3], b2[3])) * 0.5
+                overlaps.append(
+                    {
+                        "comp1": d1,
+                        "comp2": d2,
+                        "layer1": l1,
+                        "layer2": l2,
+                        "cross_layer_th": l1 != l2,
+                        "overlap_mil": [round(ox, 2), round(oy, 2)],
+                        "xy_mil": [round(cx, 2), round(cy, 2)],
+                    }
+                )
+    overlaps.sort(key=lambda item: (item["comp1"], item["comp2"]))
+    return overlaps
+
+
+def _audit_pluggable_bottom(
+    snapshot: Dict[str, Any],
+    normalized_pads: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Flag tactile switches, jumpers, USB, and auxiliary headers placed on bottom layer L2."""
+    pad_map = {str(npad.get("id") or ""): npad for _, npad in normalized_pads if npad.get("id")}
+    comps = [c for c in (snapshot.get("components") or []) if isinstance(c, dict)]
+    has_top_long_header = False
+    for comp in comps:
+        des = str(comp.get("designator") or "").strip()
+        if int(_float(comp.get("layer"), 1)) == 1 and HEADER_RE.match(des):
+            pids = [str(pid) for pid in (comp.get("pad_ids") or []) if str(pid) in pad_map]
+            if len(pids) >= 8 and any(pad_map[pid]["is_th"] for pid in pids):
+                has_top_long_header = True
+                break
+
+    findings: List[Dict[str, Any]] = []
+    for comp in comps:
+        if int(_float(comp.get("layer"), 1)) != 2:
+            continue
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        reason = None
+        if PLUGGABLE_ALWAYS_TOP_RE.match(des):
+            reason = "operable_part_on_bottom"
+        elif has_top_long_header and HEADER_RE.match(des):
+            pids = [str(pid) for pid in (comp.get("pad_ids") or []) if str(pid) in pad_map]
+            if any(pad_map[pid]["is_th"] for pid in pids):
+                reason = "th_header_on_bottom_conflicts_with_bus_pins"
+        if reason:
+            findings.append(
+                {
+                    "designator": des,
+                    "layer": 2,
+                    "reason": reason,
+                    "xy_mil": [round(_float(comp.get("x")), 2), round(_float(comp.get("y")), 2)],
+                }
+            )
+    findings.sort(key=lambda item: item["designator"])
+    return findings
+
+
+def _audit_inner_plane_borrows(
+    snapshot: Dict[str, Any],
+    tracks: Sequence[Dict[str, Any]],
+    thresholds: Dict[str, float],
+) -> Dict[str, Any]:
+    """Flag L15 signal routing or excessive L16 signal borrowing on 4-layer boards."""
+    layer_count = _signal_copper_layer_count(snapshot)
+    has_inner_tracks = any(int(_float(t.get("layer"), 1)) in (15, 16) for t in tracks)
+    if layer_count < 4 and not has_inner_tracks:
+        return {"checked": False, "violations": []}
+
+    max_nets = int(thresholds.get("l16_borrow_max_nets", 5))
+    max_len = float(thresholds.get("l16_borrow_max_length_mil", 1500.0))
+    l15_len_by_net: Dict[str, float] = defaultdict(float)
+    l16_len_by_net: Dict[str, float] = defaultdict(float)
+    l15_xy: Dict[str, List[float]] = {}
+    l16_xy: Dict[str, List[float]] = {}
+
+    for t in tracks:
+        layer = int(_float(t.get("layer"), 1))
+        if layer not in (15, 16):
+            continue
+        net = str(t.get("net") or "").strip()
+        if not net or POWER_PLANE_NET_RE.match(net):
+            continue
+        seg_len = _track_length(t)
+        mx, my = _track_midpoint(t)
+        if layer == 15:
+            l15_len_by_net[net] += seg_len
+            l15_xy.setdefault(net, [round(mx, 2), round(my, 2)])
+        else:
+            l16_len_by_net[net] += seg_len
+            l16_xy.setdefault(net, [round(mx, 2), round(my, 2)])
+
+    violations: List[Dict[str, Any]] = []
+    for net, length in sorted(l15_len_by_net.items()):
+        violations.append(
+            {
+                "layer": 15,
+                "reason": "signal_on_gnd_plane_l15",
+                "nets": [net],
+                "total_length_mil": round(length, 2),
+                "xy_mil": l15_xy[net],
+            }
+        )
+    l16_total_len = sum(l16_len_by_net.values())
+    if len(l16_len_by_net) > max_nets or l16_total_len > max_len + 1e-6:
+        first_net = sorted(l16_len_by_net.keys())[0]
+        violations.append(
+            {
+                "layer": 16,
+                "reason": "l16_power_plane_excessive_signal_borrow",
+                "nets": sorted(l16_len_by_net.keys()),
+                "net_count": len(l16_len_by_net),
+                "total_length_mil": round(l16_total_len, 2),
+                "xy_mil": l16_xy[first_net],
+            }
+        )
+    return {"checked": True, "violations": violations}
+
+
 def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) -> Dict[str, Any]:
     """Return advisory route-hygiene metrics with reproducible evidence."""
     tracks = [
@@ -867,6 +1044,9 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
     return_via = _audit_return_vias(snapshot, vias, pours, thresholds)
     silk_clearance = thresholds.get("silk_pad_clearance_min_mil", 2.0)
     silk_overlap = _audit_silk_pad_overlaps(snapshot, normalized_pads, silk_clearance)
+    component_pad_overlaps = _audit_component_pad_overlaps(snapshot, normalized_pads)
+    pluggable_bottom = _audit_pluggable_bottom(snapshot, normalized_pads)
+    inner_plane_borrow = _audit_inner_plane_borrows(snapshot, tracks, thresholds)
 
     return {
         "checked": {
@@ -876,6 +1056,9 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
             "pad_exit": pad_exit["checked"],
             "return_via": return_via["checked"],
             "silk_overlap": silk_overlap["checked"],
+            "component_pad_overlap": True,
+            "pluggable_bottom": True,
+            "inner_plane_borrow": inner_plane_borrow["checked"],
         },
         "coverage": {
             "copper_layer_count": return_via["copper_layer_count"],
@@ -901,6 +1084,11 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
             "silk_pad_overlap_count": (
                 len(silk_overlap["overlaps"]) if silk_overlap["checked"] else None
             ),
+            "component_pad_overlap_count": len(component_pad_overlaps),
+            "pluggable_bottom_count": len(pluggable_bottom),
+            "inner_plane_borrow_violation_count": (
+                len(inner_plane_borrow["violations"]) if inner_plane_borrow["checked"] else None
+            ),
         },
         "evidence": {
             "fragments": fragments[:50],
@@ -912,6 +1100,9 @@ def audit_route_style(snapshot: Dict[str, Any], thresholds: Dict[str, float]) ->
             "pad_exits": pad_exit["candidates"][:50],
             "return_vias": return_via["candidates"][:50],
             "silk_pad_overlaps": silk_overlap["overlaps"][:50],
+            "component_pad_overlaps": component_pad_overlaps[:50],
+            "pluggable_bottom": pluggable_bottom[:50],
+            "inner_plane_borrows": inner_plane_borrow["violations"][:50],
         },
     }
 
@@ -937,6 +1128,9 @@ def _geometry_result(
         ),
         thermal_ep_max_drill=thresholds.get(
             "thermal_ep_max_drill_mil", check_pcb_geom.THERMAL_EP_MAX_DRILL_MIL
+        ),
+        hole_to_hole_min=thresholds.get(
+            "hole_to_hole_min_mil", check_pcb_geom.HOLE_TO_HOLE_MIN_MIL
         ),
     )
 
@@ -1155,6 +1349,8 @@ def _geometry_details(rule_id: str, geometry: Dict[str, Any]) -> Tuple[List[str]
         selected = [error for error in errors if error.startswith("[VIA-ANNULAR-MIN]")]
     elif rule_id == "GEO-08-CLEARANCE":
         selected = [error for error in errors if error.startswith("[CLR-")]
+    elif rule_id == "GEO-08B-HOLE-TO-HOLE":
+        selected = [error for error in errors if error.startswith("[HOLE-TO-HOLE]")]
     elif rule_id == "GEO-09-POUR-20H":
         selected = [error for error in errors if error.startswith("[POUR-20H-")]
     locations = []
@@ -1246,6 +1442,23 @@ def _format_advisory(kind: str, item: Dict[str, Any]) -> str:
             f"pad={item.get('pad_id', '')}({item.get('net', '')}) "
             f"gap={_float(item.get('gap_mil')):.2f} mil {location_text}"
         ).strip()
+    if kind == "component_pad_overlaps":
+        ov = item.get("overlap_mil") or [0, 0]
+        return (
+            f"pad_overlap {item.get('comp1', '?')}(L{item.get('layer1', '?')})<->"
+            f"{item.get('comp2', '?')}(L{item.get('layer2', '?')}) "
+            f"overlap={ov[0]}x{ov[1]} mil {location_text}"
+        ).strip()
+    if kind == "pluggable_bottom":
+        return (
+            f"pluggable_bottom {item.get('designator', '?')} L2 "
+            f"reason={item.get('reason', '')} {location_text}"
+        ).strip()
+    if kind == "inner_plane_borrows":
+        return (
+            f"inner_plane_borrow L{item.get('layer', '?')} reason={item.get('reason', '')} "
+            f"nets={item.get('nets', [])} total_len={_float(item.get('total_length_mil')):.1f} mil {location_text}"
+        ).strip()
     return json.dumps(item, ensure_ascii=False, sort_keys=True)
 
 
@@ -1315,7 +1528,7 @@ def _finding_details(
             if key in summary
         ]
         return details[:30], []
-    if rule_id == "LAYOUT-00-SCORE":
+    if rule_id in ("LAYOUT-00-SCORE", "PLACE-03-CRYSTAL-LAYER"):
         return list(context["gates"]["layout_score"].get("findings", []))[:30], []
     evidence_key = ADVISORY_EVIDENCE_KEYS.get(rule_id)
     if evidence_key:

@@ -6,10 +6,10 @@
 
 `scripts/pcb_review.py` 把现有工具串联成一条可复核链路：
 
-1. `check_pcb_geom.py`：八方向、135° 拐角、过孔避让、钻孔/环宽、异网净距、内层 20H 硬门禁。
+1. `check_pcb_geom.py`：八方向、135° 拐角、过孔避让、钻孔/环宽、**孔到孔钻孔壁净距（含同网过孔 `≥ 0.30 mm`）**、异网净距、内层 20H 硬门禁。
 2. `pcb_offline_drc.py`：6.0 mil 净距预检与并查集聚类。
 3. `score_pcb_layout.py`：布局启发式评分与模块凝聚度。
-4. 路线与版面提示：碎片线段、长 45° 斜线、未拆段 T 型分支、悬空线头、穿器件中心、同网并行冗余、焊盘出线方向（RT-32）、回流地孔距离（L18）、丝印压焊盘（PL-22）以及 QFN/PowerPAD 底部散热盘导热孔工艺复核（GEO-05B）。
+4. 布局与路线提示：**器件焊盘/通孔跨层重叠硬阻断（`PLACE-01-PAD-OVERLAP` P0）**、可插拔/操作件禁放背面（`PLACE-02-PLUGGABLE-BOTTOM`）、晶振同层（`PLACE-03-CRYSTAL-LAYER`）、四层内电层走线配额（`ROUTE-ADV-09-INNER-PLANE-BORROW`）、碎片线段、长 45° 斜线、未拆段 T 型分支、悬空线头、穿器件中心、同网并行冗余、焊盘出线方向（RT-32）、回流地孔距离（L18）、丝印压焊盘（PL-22）以及 QFN/PowerPAD 底部散热盘导热孔工艺复核（GEO-05B）。
 
 报告只读取 snapshot，不打开或写入工程，不替代 EDA 原生 `pcb_Drc.checkDetailed()`；传入 `--gerber` 时会解析 Gerber 的一致性与 G36 铜区，但不解析 BOM 或 CPL。`delivery_status=local_gates_passed` 只说明已评估的本地规则全部通过，**不等于可以投板**；投板前仍须完成原生 DRC、Gerber 死铜和制造文件一致性检查。
 
@@ -38,7 +38,7 @@
 
 `status=planned` 的条目只记录待实现能力（当前为 PW-10 开关节点铜面积；`PL-22-SILK-OVERLAP` 已随快照 `silkscreen` 扩展升级为 `active`），不参与规则评估。
 
-核心阈值目前包括：最终几何净距 `6.0 mil`、规划余量 `6.5 mil`、离线 DRC `6.0 mil`、过孔离 SMD `8.0 mil`、钻孔 `11.8 mil`、环宽差 `7.8 mil`、内层 20H `31.4 mil`。提示项阈值包括碎片段 `0.5 mm`、长 45° 斜线 `3.0 mm`、端点吸附容差 `0.6 mil`、穿器件中心 `0.35 mm`、同网平行线宽因子 `2W`、最小重叠 `0.5 mm`、焊盘出线直段 `0.20 mm`、回流地孔中心距 `1.0 mm`。
+核心阈值目前包括：最终几何净距 `6.0 mil`、规划余量 `6.5 mil`、离线 DRC `6.0 mil`、过孔离 SMD `8.0 mil`、钻孔 `11.8 mil`、环宽差 `7.8 mil`、**孔到孔钻孔壁净距 `11.8 mil (0.30 mm)`**、内层 20H `31.4 mil`、`L16` 借道上限 `5` 网 / `1500 mil`。提示项阈值包括碎片段 `0.5 mm`、长 45° 斜线 `3.0 mm`、端点吸附容差 `0.6 mil`、穿器件中心 `0.35 mm`、同网平行线宽因子 `2W`、最小重叠 `0.5 mm`、焊盘出线直段 `0.20 mm`、回流地孔中心距 `1.0 mm`。
 
 `scripts/check_pcb_geom.py`、`scripts/pcb_offline_drc.py` 和 `scripts/pcb_edit_apply.py` 的默认阈值已读取同一份规则表；`pcb_review.py` 额外支持 `--rules <path>`，其余独立检查器用 `JLCEDA_CONSTRAINTS_PATH` 指向副本。规则表存在但无法解析时检查器会直接失败，不再静默回退默认值；正式交付应使用仓库默认规则并保留 `rules.sha256`。
 
@@ -83,7 +83,7 @@ HTML（HyperText Markup Language，超文本标记语言）报告是单文件，
 
 - `GEO-09-POUR-20H` 只有在 snapshot 实际包含内层铺铜时才判定；否则 `coverage.pour_20h_status=not_observable`，不得写成通过。
 - `ROUTE-ADV-04-DANGLING-STUB` 需要铺铜锚定信息；snapshot 没有铺铜时不执行，报告中明确列为未执行/不适用。
-- `ROUTE-ADV-07-PAD-EXIT` 只检查有网络的 SMD 矩形/长圆焊盘：按焊盘本地坐标判断长轴、短边中心、出盘直段与提前转弯，属于 P2 候选，不是封装方向或制造缺陷的最终结论。
+- `ROUTE-ADV-07-PAD-EXIT` 检查有网络的矩形/正方形/长圆 SMD 焊盘以及方形通孔焊盘（如 1 脚方形焊盘）：矩形焊盘按本地长轴从短边中心直出、正方形焊盘从四条直边中点直出，正方形/矩形及方形通孔焊盘均严禁从四个 `90°` 尖角做 `45°` 斜出（`diagonal`）；属于 P2 候选以兼容存量板与大铜皮全包覆场景，但新建布线阶段应把 `diagonal` 清零。
 - `ROUTE-ADV-08-RETURN-VIA` 仅在 4 层及以上或存在 GND 铺铜时执行；按非地过孔到最近 GND/AGND/PGND/DGND 过孔的中心距评估。没有 GND 类过孔时会把非地过孔列为候选，需结合板层结构与回流设计人工确认。
 - `scripts/parse_eprj3_board.py` 输出的 board model 带 `fidelity.authoritative=false`；报告会写入 `coverage.snapshot_authoritative=false`，并把 `delivery_status` 限制在 `review_required` 或 `blocked`，不得用于正式投板放行。
 - `DRC-01-NATIVE` / `RAT-01-NATIVE` 只在传入 `--native-drc` 时执行；传入文件需包含 `drcTotal`/`totalCount` 与 `ratTotal`/`ratlines`，可接受 `lceda-pro invoke` 的 `ok/value` 外层。未传入时 `coverage.native_drc.status=not_run`，不得写成通过。

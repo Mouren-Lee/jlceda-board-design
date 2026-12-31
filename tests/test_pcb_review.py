@@ -110,6 +110,7 @@ class TestConstraintRegistry(unittest.TestCase):
         registry, _ = load_registry()
         registry = copy.deepcopy(registry)
         registry["thresholds"]["planning_clearance_mil"] = 6.0
+        registry["thresholds"]["hole_to_hole_min_mil"] = 0.0
         with tempfile.TemporaryDirectory() as temp_dir:
             rules_path = Path(temp_dir) / "constraints.json"
             rules_path.write_text(
@@ -192,8 +193,8 @@ class TestRuleSourceConvergence(unittest.TestCase):
         tight = score_pcb_layout.score_layout(
             stm32, thresholds={"planning_clearance_mil": 6.5}
         )
-        self.assertEqual(loose["geometry"]["total_errors"], 0)
-        self.assertEqual(tight["geometry"]["total_errors"], 3)
+        self.assertEqual(loose["geometry"]["total_errors"], 1)
+        self.assertEqual(tight["geometry"]["total_errors"], 5)
         self.assertGreater(loose["score"], tight["score"])
 
         at32 = load_fixture("at32f407rct7_minsys_snapshot.json")
@@ -212,7 +213,7 @@ class TestRuleSourceConvergence(unittest.TestCase):
             snapshot_path=FIXTURES / "stm32f103c8t6_minsys_snapshot.json",
         )
         self.assertEqual(
-            report["gates"]["layout_score"]["geometry"]["total_errors"], 0
+            report["gates"]["layout_score"]["geometry"]["total_errors"], 1
         )
 
     def test_invalid_registry_override_fails_closed(self):
@@ -378,6 +379,54 @@ class TestRouteAdvisoryRules(unittest.TestCase):
                     item["reason"] for item in audit["evidence"]["pad_exits"]
                 }
                 self.assertIn(expected, reasons, audit["evidence"]["pad_exits"])
+
+    def test_pad_exit_square_and_th_rect_forbid_diagonal_corner(self):
+        sq_pad = {
+            "id": "sq1",
+            "net": "SIG",
+            "layer": 1,
+            "x": 0,
+            "y": 0,
+            "w": 30,
+            "h": 30,
+            "rot": 0,
+            "shape": "RECT",
+            "pad_number": "1",
+        }
+        th_rect = {
+            "id": "th1",
+            "net": "SIG",
+            "layer": 12,
+            "x": 200,
+            "y": 0,
+            "w": 60,
+            "h": 60,
+            "hole": 32,
+            "rot": 0,
+            "shape": "RECT",
+            "pad_number": "1",
+        }
+        thresholds = load_registry()[0]["thresholds"]
+        # Square SMD vertical orthogonal exit must pass (not flagged as 'side')
+        ok_snap = minimal_snapshot(
+            pads=[sq_pad],
+            tracks=[{"id": "t_ok", "net": "SIG", "layer": 1, "x1": 0, "y1": 0, "x2": 0, "y2": 60, "width": 8}],
+        )
+        ok_audit = audit_route_style(ok_snap, thresholds)
+        self.assertEqual(ok_audit["metrics"]["pad_exit_candidate_count"], 0)
+
+        # Diagonal corner exits on both square SMD and square TH Pin-1 must be flagged
+        bad_snap = minimal_snapshot(
+            pads=[sq_pad, th_rect],
+            tracks=[
+                {"id": "t_sq_diag", "net": "SIG", "layer": 1, "x1": 0, "y1": 0, "x2": 40, "y2": 40, "width": 8},
+                {"id": "t_th_diag", "net": "SIG", "layer": 1, "x1": 200, "y1": 0, "x2": 250, "y2": 50, "width": 8},
+            ],
+        )
+        bad_audit = audit_route_style(bad_snap, thresholds)
+        exits = bad_audit["evidence"]["pad_exits"]
+        self.assertEqual(len(exits), 2)
+        self.assertTrue(all(item["reason"] == "diagonal" for item in exits))
 
     def test_return_via_threshold_and_reference_plane_gate(self):
         ground = {
@@ -546,11 +595,15 @@ class TestPcbReviewReport(unittest.TestCase):
 
     def test_stm32_without_pours_marks_20h_not_observable(self):
         report = self.review_fixture("stm32f103c8t6_minsys_snapshot.json")
-        self.assertEqual(report["hard_gate_status"], "pass")
+        # Fixture contains real overlapping VBAT vias (GEO-08B-HOLE-TO-HOLE) and SW1<->H4/JP1 overlap (PLACE-01)
+        self.assertEqual(report["hard_gate_status"], "fail")
         self.assertEqual(report["coverage"]["pour_20h_status"], "not_observable")
         self.assertEqual(report["coverage"]["native_drc"]["status"], "not_run")
-        self.assertEqual(report["gates"]["geometry"]["summary"]["total_errors"], 0)
+        self.assertEqual(report["gates"]["geometry"]["summary"]["total_errors"], 1)
+        self.assertEqual(report["gates"]["geometry"]["summary"]["hole_to_hole_violations"], 1)
         results = {item["id"]: item for item in report["rule_results"]}
+        self.assertEqual(results["GEO-08B-HOLE-TO-HOLE"]["status"], "fail")
+        self.assertEqual(results["PLACE-01-PAD-OVERLAP"]["status"], "fail")
         self.assertEqual(results["GEO-09-POUR-20H"]["status"], "not_applicable")
         self.assertEqual(results["DRC-01-NATIVE"]["status"], "not_applicable")
         self.assertEqual(results["RAT-01-NATIVE"]["status"], "not_applicable")
@@ -633,7 +686,7 @@ class TestPcbReviewReport(unittest.TestCase):
                 snapshot_path=FIXTURES / "stm32f103c8t6_minsys_snapshot.json",
             )
         self.assertEqual(report["gates"]["geometry"]["clearance_mil"], 6.5)
-        self.assertEqual(report["gates"]["geometry"]["summary"]["total_errors"], 3)
+        self.assertEqual(report["gates"]["geometry"]["summary"]["total_errors"], 5)
         self.assertEqual(report["hard_gate_status"], "fail")
 
     def test_nested_native_drc_envelope_compatibility(self):

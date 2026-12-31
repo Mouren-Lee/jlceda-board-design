@@ -30,10 +30,19 @@ creating same-net segments in one sweep lets LCEDA auto-merge old and new
 geometry (stale segments with new ids).
 """
 import argparse
+import hashlib
 import json
 import math
 import os
 import sys
+
+
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcb_offline_drc
@@ -132,10 +141,19 @@ def main():
     ap.add_argument("--tol", type=float, default=0.6)
     ap.add_argument("--no-check", action="store_true")
     ap.add_argument("--allow-regressions", action="store_true", help="write --out-js even if new DRC or geometry errors are introduced")
+    ap.add_argument("--ignore-snapshot-mismatch", action="store_true", help="allow applying a plan whose source_snapshot_sha256 differs from the input snapshot")
     a = ap.parse_args()
 
+    snapshot_sha256 = _file_sha256(a.snapshot)
     snap = json.load(open(a.snapshot, encoding="utf-8"))
     edits = json.load(open(a.edits, encoding="utf-8"))
+    plan_sha = str(edits.get("source_snapshot_sha256") or "").strip()
+    if plan_sha and plan_sha != snapshot_sha256 and not a.ignore_snapshot_mismatch:
+        raise SystemExit(
+            "BLOCKED: stale plan mismatch — plan source_snapshot_sha256=%s != input snapshot sha256=%s; "
+            "re-run router against the latest exported snapshot (or pass --ignore-snapshot-mismatch only if verified)"
+            % (plan_sha[:12], snapshot_sha256[:12])
+        )
     lines, vias = snap_routes(snap)
     del_line_reqs, del_via_reqs, add_lines, add_vias, replace_nets = normalize_inputs(
         edits, a.replace_nets
@@ -219,15 +237,17 @@ def main():
         )
         sb_g, sa_g = g_before["summary"], g_after["summary"]
         print(
-            "geom check: before=%d (90deg=%d acute=%d non_oct=%d via_smd=%d drill=%d ann=%d clr=%d pour20h=%d) -> "
-            "after=%d (90deg=%d acute=%d non_oct=%d via_smd=%d drill=%d ann=%d clr=%d pour20h=%d)"
+            "geom check: before=%d (90deg=%d acute=%d non_oct=%d via_smd=%d drill=%d ann=%d h2h=%d clr=%d pour20h=%d) -> "
+            "after=%d (90deg=%d acute=%d non_oct=%d via_smd=%d drill=%d ann=%d h2h=%d clr=%d pour20h=%d)"
             % (
                 sb_g["total_errors"], sb_g["right_angles_85_95"], sb_g["acute_angles_lt_85"],
                 sb_g["non_oct"], sb_g["via_smd_violations"], sb_g["via_drill_violations"],
-                sb_g["via_annular_violations"], sb_g["clearance_violations"], sb_g["pour_20h_violations"],
+                sb_g["via_annular_violations"], sb_g["hole_to_hole_violations"],
+                sb_g["clearance_violations"], sb_g["pour_20h_violations"],
                 sa_g["total_errors"], sa_g["right_angles_85_95"], sa_g["acute_angles_lt_85"],
                 sa_g["non_oct"], sa_g["via_smd_violations"], sa_g["via_drill_violations"],
-                sa_g["via_annular_violations"], sa_g["clearance_violations"], sa_g["pour_20h_violations"],
+                sa_g["via_annular_violations"], sa_g["hole_to_hole_violations"],
+                sa_g["clearance_violations"], sa_g["pour_20h_violations"],
             )
         )
         geom_keys = (
@@ -239,6 +259,7 @@ def main():
             "via_smd_violations",
             "via_drill_violations",
             "via_annular_violations",
+            "hole_to_hole_violations",
             "clearance_violations",
             "pour_20h_violations",
         )

@@ -83,8 +83,9 @@ if (eda.sch_Document && eda.sch_Document.waitForAllDocsConsistent) {
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 }).catch(() => {});
 }
 
-// Optional JLCEDA JSON netlist for authoritative pin->net mapping
+// Optional JLCEDA JSON netlist for authoritative pin->net mapping and resolved props
 const netlistPinMap = new Map();
+const netlistPropsByDes = new Map();
 try {
   const nlFile = await eda.sch_ManufactureData.getNetlistFile("netlist", "JLCEDA");
   if (nlFile) {
@@ -97,6 +98,7 @@ try {
       const des = props.Designator || entry.designator || "";
       const pinMap = (entry && entry.pinInfoMap) || {};
       if (!des) continue;
+      netlistPropsByDes.set(String(des), props);
       for (const pnum of Object.keys(pinMap)) {
         const pinfo = pinMap[pnum] || {};
         netlistPinMap.set(`${des}.${pnum}`, String(pinfo.net || ""));
@@ -115,20 +117,36 @@ try { rawRects = (await eda.sch_PrimitiveRectangle.getAll()) || []; } catch (e) 
 
 const estimateTextBBox = (x, y, text, fontSize, rot, alignMode) => {
   const s = String(text || "");
-  const h = Math.max(Number(fontSize) || 10, 6) * 0.9;
-  const w = Math.max(s.length * h * 0.62, h * 0.5);
+  const h = Math.max(Number(fontSize) || 10, 6) * 1.0;
+  let wUnits = 0;
+  for (const ch of s) {
+    wUnits += ch.charCodeAt(0) > 127 ? 1.05 : 0.62;
+  }
+  const w = Math.max(wUnits * h, h * 0.5);
   // Default left-aligned text in schematic grows +X; alignMode 9 grows -X; 5 is centered
   let x0 = x, x1 = x + w;
   if (alignMode === 9) { x0 = x - w; x1 = x; }
   else if (alignMode === 5 || alignMode === 2 || alignMode === 8) { x0 = x - w * 0.5; x1 = x + w * 0.5; }
   let y0 = y - h * 0.35, y1 = y + h * 0.65;
-  if (Math.abs((Number(rot) || 0) % 180) === 90) {
-    const cx = (x0 + x1) * 0.5, cy = (y0 + y1) * 0.5;
+  if (alignMode === 5) { y0 = y - h * 0.55; y1 = y + h * 0.55; }
+  const normRot = ((Number(rot) || 0) % 360 + 360) % 360;
+  if (normRot === 90 || normRot === 270) {
+    let vx0 = x - h * 0.65, vx1 = x + h * 0.35;
+    let vy0 = y, vy1 = y + w;
+    if (normRot === 90) {
+      if (alignMode === 9) { vy0 = y - w; vy1 = y; }
+      else if (alignMode === 5 || alignMode === 2 || alignMode === 8) { vy0 = y - w * 0.5; vy1 = y + w * 0.5; }
+    } else {
+      vx0 = x - h * 0.35; vx1 = x + h * 0.65;
+      vy0 = y - w; vy1 = y;
+      if (alignMode === 9) { vy0 = y; vy1 = y + w; }
+      else if (alignMode === 5 || alignMode === 2 || alignMode === 8) { vy0 = y - w * 0.5; vy1 = y + w * 0.5; }
+    }
     return [
-      Math.round((cx - h * 0.5) * 100) / 100,
-      Math.round((cy - w * 0.5) * 100) / 100,
-      Math.round((cx + h * 0.5) * 100) / 100,
-      Math.round((cy + w * 0.5) * 100) / 100,
+      Math.round(vx0 * 100) / 100,
+      Math.round(vy0 * 100) / 100,
+      Math.round(vx1 * 100) / 100,
+      Math.round(vy1 * 100) / 100,
     ];
   }
   return [
@@ -266,6 +284,49 @@ for (const w of rawWires) {
   rawWireRows.push({ id: wid, net, line });
 }
 
+const attrsByParent = new Map();
+for (const a of rawAttrs) {
+  const parentId = a.getState_ParentPrimitiveId ? a.getState_ParentPrimitiveId() : a.parentPrimitiveId;
+  if (!compById.has(parentId)) continue;
+  const key = String(a.getState_Key ? a.getState_Key() : (a.key ?? "")).trim();
+  const val = String(a.getState_Value ? a.getState_Value() : (a.value ?? "")).trim();
+  if (!key || !val || /^=\{.*\}$/.test(val)) continue;
+  if (!attrsByParent.has(parentId)) attrsByParent.set(parentId, new Map());
+  attrsByParent.get(parentId).set(key.toLowerCase(), val);
+}
+
+const lookupCaseInsensitive = (obj, targetKey) => {
+  if (!obj || typeof obj !== "object") return "";
+  if (obj[targetKey] != null && String(obj[targetKey]).trim()) return String(obj[targetKey]).trim();
+  const lower = String(targetKey || "").toLowerCase();
+  for (const k of Object.keys(obj)) {
+    if (k.toLowerCase() === lower && obj[k] != null && String(obj[k]).trim()) {
+      return String(obj[k]).trim();
+    }
+  }
+  return "";
+};
+
+const resolveTemplateText = (rawVal, parentId, parentDes, parentComp) => {
+  const m = /^=\{\s*([^}]+?)\s*\}$/.exec(rawVal);
+  if (!m) return rawVal;
+  const tplKey = m[1];
+  const lowerKey = tplKey.toLowerCase();
+  const parentAttrMap = attrsByParent.get(parentId);
+  if (parentAttrMap && parentAttrMap.has(lowerKey)) {
+    return parentAttrMap.get(lowerKey);
+  }
+  const nlProps = netlistPropsByDes.get(parentDes);
+  const nlVal = lookupCaseInsensitive(nlProps, tplKey);
+  if (nlVal && !/^=\{.*\}$/.test(nlVal)) {
+    return nlVal;
+  }
+  if (parentComp && parentComp.name && !/^=\{.*\}$/.test(parentComp.name)) {
+    return parentComp.name;
+  }
+  return rawVal;
+};
+
 const labelRows = [];
 const textRows = [];
 for (const a of rawAttrs) {
@@ -301,11 +362,8 @@ for (const a of rawAttrs) {
   } else if (compById.has(parentId) && visible && val) {
     const parentDes = compById.get(parentId);
     const parentComp = componentRows.find((c) => c.id === parentId);
-    let rendered = val;
-    if (/^=\{.*\}$/.test(val) && parentComp && parentComp.name) {
-      rendered = parentComp.name;
-    }
-    textRows.push({
+    const rendered = resolveTemplateText(val, parentId, parentDes, parentComp);
+    const row = {
       id: aid,
       kind: "component_attr",
       parent_designator: parentDes,
@@ -314,25 +372,32 @@ for (const a of rawAttrs) {
       x: ax,
       y: ay,
       bbox: estimateTextBBox(ax, ay, rendered, fs, rot, align),
-    });
+    };
+    if (rendered !== val) row.raw_text = val;
+    textRows.push(row);
   }
 }
 
 for (const t of rawTexts) {
   const tid = t.getState_PrimitiveId ? t.getState_PrimitiveId() : t.primitiveId;
-  const val = String(t.getState_Text ? t.getState_Text() : (t.text ?? "")).trim();
+  const val = String(
+    t.getState_Content ? t.getState_Content() : (t.getState_Text ? t.getState_Text() : (t.content ?? t.text ?? ""))
+  ).trim();
   if (!val) continue;
   const tx = Number(t.getState_X ? t.getState_X() : (t.x ?? 0));
   const ty = Number(t.getState_Y ? t.getState_Y() : (t.y ?? 0));
   const rot = Number(t.getState_Rotation ? t.getState_Rotation() : (t.rotation ?? 0));
   const fs = Number(t.getState_FontSize ? t.getState_FontSize() : (t.fontSize ?? 11));
+  const align = Number(t.getState_AlignMode ? t.getState_AlignMode() : (t.alignMode ?? 3));
   textRows.push({
     id: tid,
     kind: "note_text",
     text: val,
     x: tx,
     y: ty,
-    bbox: estimateTextBBox(tx, ty, val, fs, rot, 3),
+    font_size: fs,
+    align_mode: align,
+    bbox: estimateTextBBox(tx, ty, val, fs, rot, align),
   });
 }
 
@@ -344,13 +409,22 @@ for (const r of rawRects) {
   const rw = Number(r.getState_Width ? r.getState_Width() : (r.width ?? 0));
   const rh = Number(r.getState_Height ? r.getState_Height() : (r.height ?? 0));
   const lineType = Number(r.getState_LineType ? r.getState_LineType() : (r.lineType ?? 0));
-  if (lineType !== 1 || rw < 50 || rh < 30) continue;
+  const fillStyle = Number(r.getState_FillStyle ? r.getState_FillStyle() : (r.fillStyle ?? 0));
+  const fillColor = r.getState_FillColor ? r.getState_FillColor() : (r.fillColor ?? null);
+  if (rw < 50 || rh < 30) continue;
+  if (lineType !== 0 && lineType !== 1) continue;
+  // Skip full-sheet outer borders that cover >= 90% of the drawing frame.
+  if (pageBBoxArea > 0 && (rw * rh) >= pageBBoxArea * 0.9) continue;
+  const fillStr = String(fillColor ?? "").trim();
+  const isFilled = (fillStyle !== 0) || Boolean(fillStr && !/^(none|transparent|null|undefined)$/i.test(fillStr));
+  const kind = lineType === 1 ? "dashed_zone" : (isFilled ? "dnp_mask" : "solid_zone");
   zoneRows.push({
     id: rid,
+    kind,
     bbox: [rx, rTopY - rh, rx + rw, rTopY],
     line_type: lineType,
     color: r.getState_Color ? r.getState_Color() : (r.color ?? null),
-    fill_color: r.getState_FillColor ? r.getState_FillColor() : (r.fillColor ?? null),
+    fill_color: fillColor,
   });
 }
 

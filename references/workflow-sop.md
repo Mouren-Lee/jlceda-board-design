@@ -14,7 +14,9 @@ python scripts/check_eprj2.py <绝对路径.eprj2>                 # 只读审�
 python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读审计索引、引用、源文件记录流与孤儿 POURED
 ```
 
-- `open --path` 返回的 `value.sessionId` 是首选会话 ID，返回的 `mode` 是该会话实际生效模式；`session list` 可能为空或滞后，不要仅凭它判断会话不可用。
+- **会话获取标准顺序（防 `.eprj2` 文件锁卡在 `Start Page`）**：
+  1. 先跑 `lceda-pro.exe session list | Out-String`；若目标 `.eprj2` / `.eprj3` 已经处于 `status: "alive"` 且 `mode: "HALF_OFFLINE"`（尤其是用户桌面 GUI 正打开该工程时），**直接复用该 `sessionId`**，操作完成后**绝不调用 `session close` 或关闭用户窗口**；
+  2. 仅当目标工程尚未打开时，再执行 `lceda-pro open --path <绝对路径> --mode half_offline` 取返回的 `value.sessionId`。
 - V4.1.140+ 的 `open` 默认 headless；确实需要可见窗口时才加 `--no-headless`。`--mode` 是 V4.1.140 新增参数，旧版本先以 `open --help` 核对。
 - `mode switch --session <sessionId> --target half_offline` 只能切换本 CLI 打开的会话；用户从 GUI 打开的窗口会返回 `MODE_SWITCH_LOCKED`，不要尝试切换或关闭用户窗口，应改用 `open --mode half_offline` 新建 CLI 会话。
 - 用户从欢迎页"最近工程"手动打开的会话，`session list` 中可能 `origin: "user", path: null`，保存位置未必是外部 `.eprj2` / `.eprj3`，务必用 `open --path` 或在 `save()` 后用 `os.stat` 核实磁盘文件更新。
@@ -57,15 +59,21 @@ python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读�
 
 ## 2. 原理图分区架构与构建（必读 `references/schematic-rules.md`）
 
-0. **图幅扩容与模块化分区规划（开工第一步）**：
-   - 凡 `≥ 20` 颗器件、或含 `≥ 32` 脚主控/多排针、或 `≥ 5` 个功能模块，**必须先用 `DMT_Schematic.modifySchematicPageTitleBlock` 正式接口升级为 A3**（V4.1.148 实测 `1655×1170`，旧版可能为 `1650×1170`），并回读实际图框 BBox 断言通过（代码见 `schematic-rules.md` §1），严禁只改图框属性文字或硬塞在 A4 导致参数文字撞导线！
-   - 按信号流划分为 2~4 行网格对齐的功能区块，用 `sch_PrimitiveRectangle.create(x, topY, w, h, 6, 0, color, null, 1, 1, 0)` 绘制**彩色圆角虚线框**（注意 `topY` 为顶部 Y，框体向下覆盖 `[topY-h, topY]`），配 `sch_PrimitiveText.create` 粗体编号模块标题，并在底部放置独立的 **`使用说明与设计备注 (Notes)` 框**。
-   - 布局前先扣除右下角标题栏矩形：宽约 `670`、高 `200`，即 `x0 = pageW - 670`；底带分区与 Notes 框不得跨过 `x0 - 25`，Notes 框推荐放在标题栏左侧（A3 可用 `x=40..950, y=25..190`）。布局后逐个断言器件/导线/文字 BBox 在所属分区内且说明框不与标题栏相交。
+0. **图幅扩容与实线网格分区规划（开工第一步）**：
+   - 凡 `> 35` 颗器件、或含 `≥ 48` 脚主控/多组双排长排针、或 `≥ 7` 个功能模块，**必须先用 `DMT_Schematic.modifySchematicPageTitleBlock` 正式接口升级为 A3**（V4.1.148 实测 `1655×1170`，旧版可能为 `1650×1170`），并回读实际图框 BBox 断言通过（代码见 `schematic-rules.md` §1），严禁只改图框属性文字或硬塞在 A4 导致参数文字撞导线！
+   - 扣除右下角标题栏（宽约 `670`、高 `200`，即 `x0 = pageW - 670`）后，紧贴图框内壁按 2~3 列 × 2~4 行切分实线网格功能区，用 `sch_PrimitiveRectangle.create(x, topY, w, h, 0, 0, null, null, 1, 0, 0)` 绘制**主题自适应实线网格框**（`color=null` 自动适配黑底绿/白底红，注意 `topY` 为顶部 Y，框体向下覆盖 `[topY-h, topY]`），配 `sch_PrimitiveText.create(..., null, null, 24, true, false, false, 5)` 在每个分区**底部居中**放置大号粗体模块标题；关键说明采用就近注释（`color=null`），备选/不焊接电路用半透明中性灰遮罩框。布局后逐个断言器件/导线/文字 BBox 在所属分区内且不与标题栏相交。
    - 导出原理图快照后运行 `python scripts/check_sch_graph.py <snapshot.json> --strict-layout`；`[OUTSIDE-ZONE]`、`[OUTSIDE-PAGE]` 与 `[TITLE-BLOCK-OVERLAP]` 必须为 0。
    - **严格执行三级连线分层（严禁全图所有引脚拉 20 单位短桩贴文字飞标！）**：
      1. **同分区内部电路**：必须用正交导线直接连通（局部无标号网络在一段主导线赋 `netName` 并隐藏其 `Name` 属性文字）；
      2. **全局电源与地（`GND / +3V3 / +5V / VBUS / VDDA`）**：必须先调 `setNetFlagComponentUuid_Power / Ground` 绑定离线系统库 UUID，再调 `createNetFlag("Power" | "Ground", net, x, y, 0, false)` 放置标准电源横杠和接地符号（**严禁用 `"GND"` / `"+3V3"` 纯文本 NetLabel 代替**）；
      3. **跨分区信号与排针引出**：仅跨区信号才用 `25~35` 单位水平引线 + 单端对齐 `NetLabel`。
+- **四段式轻量 `invoke` 切分与写前硬守卫（严禁把整板全塞进单次 60s `invoke`）**：
+  - 任何大型原理图构建/重构必须拆成轻量独立 `invoke`（单次耗时控制在 10~25s 内）：`① 查库与器件创建` → `② 回读引脚实测坐标 + Python 离线算线与防撞` → `③ 批量连线/实线网格/标题 + save()` → `④ 独立 invoke 导出网表 + sch_Drc + 快照`。
+  - 修改存量原理图前，脚本头部**必须加写前硬守卫**，防止页面未激活（`comps.length === 0`）时误删或误保存：
+    ```js
+    const comps = (await eda.sch_PrimitiveComponent.getAll()) || [];
+    if (comps.length < 1) throw new Error("Guard failed: active schematic has 0 components, abort without save");
+    ```
 1. **先查库再建器件**：`eda.lib_Device.search("C55266", undefined, undefined, undefined, 5, 1)` 拿 32 位云端 UUID 和 `libraryUuid`，再 `sch_PrimitiveComponent.create(dev, x, y, undefined, rot, mirror, true, true)`（**第 7/8 参数 `addIntoBom=true, addIntoPcb=true` 必须显式传 `true`**，否则导出网表和转 PCB 会漏器件）。裸调 `search("关键字")` 会全量检索 30s 超时。
 2. **全局电源/地符号绑定与创建**：半离线系统库 `libraryUuid: "0819f05c4eef4c71ace90d822a990e87"` 中持久存在：
    - `Power`（`+5V` / `+3V3` / `VBUS` / `VDDA` 通用）：`uuid: "c19033e4f560428090e4fc097513e5e3"`；
@@ -91,7 +99,7 @@ python scripts/check_eprj3.py <绝对路径.eprj3或目录>            # 只读�
 const file = await eda.sch_ManufactureData.getNetlistFile("netlist", "JLCEDA");
 // 解析 JSON 中每个器件的 pinInfoMap[].net，统计网络数、已连引脚数、NC 引脚列表
 const drc = await eda.sch_Drc.check(false, false, true);   // 期望 []
-const overlaps = await eda.sch_Drc.checkComponentOverlaps(); // 期望 []
+// 注：V4.1.148 已无 sch_Drc.checkComponentOverlaps，器件/文字/导线防撞统一由 check_sch_graph.py --strict-layout 离线核验
 ```
 
 - 预期网表（器件/网络/连接引脚/NC 列表）写成基线 JSON 保存，与导出结果逐网络逐引脚比对，要求 **0 差异**。
@@ -103,7 +111,7 @@ const overlaps = await eda.sch_Drc.checkComponentOverlaps(); // 期望 []
   python scripts/check_sch_graph.py tmp/sch_snapshot.json --strict-layout
   ```
   自动利用 V4.1.140/4.1.148 `sch_SourcePin.getGeometry` 提取引脚 `side` 出线方向与旋转镜像后 `body_bbox`，离线核验 6 大图论断言、文字压导线、导线穿器件本体、同连通岛重复标签及 `BOOT0/I2C/LSE/USBLC6` 硬件选型静态规则。
-- **原理图整页截图多模态视觉终检（进入 PCB 前的硬门槛）**：导出 `2000~2200 px` 宽原理图 PNG 并由 Agent 亲自目检（详见 `schematic-rules.md` §5），确认彩色虚线分区框与编号标题完整、底部有设计备注框、同区已实线直连、电源/地全部使用标准图形符号、无任何阻容参数文字压导线或图元出框。
+- **原理图整页截图多模态视觉终检（进入 PCB 前的硬门槛）**：导出 `2000~2200 px` 宽原理图 PNG 并由 Agent 亲自目检（详见 `schematic-rules.md` §5），确认主题自适应实线网格分区与底部居中大标题完整、关键电路配有就近注释、同区核心回路已实线直连、电源/地全部使用标准图形符号、无任何阻容参数文字压导线或图元出框。
 
 ## 4. 空白 PCB 初始化（2/4 层自适应）与从原理图同步到 PCB
 
